@@ -1,0 +1,93 @@
+"""The shell tool: PowerShell on Windows, bash or zsh elsewhere."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from collections.abc import Iterable
+from pathlib import Path
+
+from pydantic import Field
+
+from dalal.core.ports import Preview, Risk, ToolResult
+from dalal.tools.process import run_process
+from dalal.tools.registry import Tool, ToolArgs
+from dalal.tools.workspace import Workspace
+
+DEFAULT_TIMEOUT = 120
+MAX_TIMEOUT = 600
+MAX_OUTPUT_CHARS = 30_000
+
+_POWERSHELL_SETUP = (
+    "$ProgressPreference = 'SilentlyContinue'; "
+    "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
+)
+# -Command reports only 0 or 1, so pass on the real code of a failed program.
+_POWERSHELL_EXIT = "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
+
+
+def find_shell() -> str:
+    """Path of the shell that commands run in."""
+    if os.name == "nt":
+        return shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+    preferred = os.environ.get("SHELL", "")
+    if Path(preferred).name in {"bash", "zsh"} and os.access(preferred, os.X_OK):
+        return preferred
+    return shutil.which("bash") or shutil.which("zsh") or "/bin/sh"
+
+
+def shell_argv(shell: str, command: str) -> list[str]:
+    if Path(shell).stem.lower() in {"pwsh", "powershell"}:
+        script = _POWERSHELL_SETUP + command + _POWERSHELL_EXIT
+        return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    return [shell, "-c", command]
+
+
+class ShellArgs(ToolArgs):
+    command: str = Field(min_length=1)
+    timeout: int = Field(default=DEFAULT_TIMEOUT, ge=1, le=MAX_TIMEOUT, description="Seconds.")
+
+
+class Shell(Tool[ShellArgs]):
+    name = "shell"
+    risk = Risk.EXECUTE
+    args_type = ShellArgs
+
+    def __init__(
+        self, workspace: Workspace, *, shell: str | None = None, hidden_env: Iterable[str] = ()
+    ) -> None:
+        super().__init__(workspace)
+        self.shell = shell or find_shell()
+        self._hidden_env = {name.upper() for name in hidden_env}
+
+    @property
+    def description(self) -> str:
+        return (
+            f"Run a command with {Path(self.shell).stem} in the working folder and return its "
+            "output and exit code. Each call starts a new shell, and there is no keyboard input. "
+            "Send the output of anything left running in the background to a file."
+        )
+
+    def session_key(self, args: ShellArgs) -> str:
+        return f"shell:{args.command}"
+
+    async def preview(self, args: ShellArgs) -> Preview:
+        return Preview("Run a command", args.command, "command")
+
+    async def run(self, args: ShellArgs) -> ToolResult:
+        env = {k: v for k, v in os.environ.items() if k.upper() not in self._hidden_env}
+        env |= {"PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
+        result = await run_process(
+            shell_argv(self.shell, args.command),
+            cwd=self.workspace.root,
+            timeout=args.timeout,
+            output_limit=MAX_OUTPUT_CHARS,
+            env=env,
+        )
+        output = result.output.replace("\r\n", "\n").strip("\n") or "(no output)"
+        if result.exit_code is None:
+            note = f"[stopped: timed out after {args.timeout} seconds]"
+            return ToolResult(f"{output}\n{note}", is_error=True)
+        if result.exit_code != 0:
+            return ToolResult(f"{output}\n[exit code {result.exit_code}]", is_error=True)
+        return ToolResult(output)
