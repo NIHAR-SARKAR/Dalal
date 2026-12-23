@@ -5,11 +5,18 @@ current folder, and asks before it changes anything. You can extend it with MCP 
 recipes and plugins. All three phases of `docs/SPEC.md` are built.
 
 ## Install it
-These work once the repository is public and has a release. They check the download's checksum.
+These download the latest release and check its checksum. They work once a release with the
+programs exists: see "Release it" below.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh    # Linux, macOS
 irm https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.ps1 | iex         # Windows PowerShell
+```
+
+With [uv](https://docs.astral.sh/uv/) and Git you need no release. This installs the newest code:
+
+```
+uv tool install git+https://github.com/NIHAR-SARKAR/Dalal
 ```
 
 ## Run it from source
@@ -22,16 +29,103 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
 
 ```
 uv sync
-uv run dalal configure     # choose a provider, store a key, pick a model
+uv run dalal configure     # choose a model, add MCP servers, change settings
 uv run dalal               # chat in the current folder
 uv run dalal info          # versions, paths and settings
+uv run dalal doctor        # finds problems with the setup and says how to fix them
 ```
 
-To use it in another folder, run `uv tool install .` here once, then `dalal` there.
+### Use `dalal` in every folder
+Install the command once from this folder. There are two ways:
 
-Commands: `dalal`, `run`, `session`, `configure`, `mcp`, `skills`, `recipe`, `plugins` and `info`.
-Add `--help` to any of them. Options: `--provider`, `--model`, `--mode`, `--theme`, `--no-anim`. In the chat, type `/help`.
-Esc or Ctrl+C cancels a turn.
+```
+uv tool install --editable .      # linked: follows every change in this folder
+uv tool install .                 # a copy: stays as it is until you install again
+```
+
+- **Linked** suits working on Dalal itself. If you move or delete the folder, `dalal` stops working.
+- **If `dalal` shows an older version than `uv run dalal`,** it is a copy. Run
+  `uv tool install --force --editable .` to replace it with a linked one.
+- Run that same command again when the dependencies in `pyproject.toml` change.
+
+## First start
+The first `dalal` asks for a model, then opens the chat. Later starts go straight to the chat, which
+begins with the model, the folder, the chat's id, the mode and what is loaded. MCP servers start in
+the background, so you can type at once: the first message waits for them, and a line says when
+they are ready.
+
+The bar at the bottom shows how full the model's context is, then the model, the mode and the
+folder. The gauge turns amber at 60% and red at 80%, when Dalal summarises the chat to make room.
+It needs to know the context window, which `dalal configure` asks for if the server does not say.
+
+| Key | What it does |
+| --- | --- |
+| Enter | sends the message, or chooses in a list |
+| Alt+Enter | starts a new line |
+| Up and Down | move in a list |
+| Letters | search a long list, or jump to a choice, such as `y` for yes |
+| Space | ticks a row where you can choose several |
+| Esc or Ctrl+C | cancels the turn or the question |
+| Ctrl+D | leaves the chat |
+
+In the chat, type `/` for commands:
+
+| Command | What it does |
+| --- | --- |
+| `/configure` | changes any setting without leaving the chat |
+| `/profile` | switches to another saved model, such as from Azure to Ollama |
+| `/model` | another model of the same service |
+| `/mode`, `/theme` | when to ask, and the colours |
+| `/mcp` | shows MCP servers: see their tools, restart, turn on or off, add one |
+| `/tools`, `/skills`, `/recipe` | what the model can use |
+| `/undo` | puts back the files that the last request changed |
+| `/doctor` | looks for problems with the setup |
+| `/status` | settings and token use |
+| `/compact` | shortens the conversation to a summary |
+| `/resume` | goes on with an earlier chat of this folder |
+| `/cls`, or just `cls` | clears the screen, shows the start view again and keeps the conversation |
+| `/clear` | starts a new conversation |
+| `/help`, `/exit` | all commands and keys, and leaving |
+
+When you choose from a list, Dalal asks whether the change is for this chat only or also for new
+ones. With a value, such as `/mode auto` or `/profile Azure`, it is for this chat only.
+
+In the terminal: `dalal`, `run`, `session`, `configure`, `mcp`, `skills`, `recipe`, `plugins`,
+`info` and `doctor`. Add `--help` to any of them. Options for a chat: `--provider`, `--model`, `--mode`, `--theme`
+and `--no-anim`, which turns the animation off. Setting `NO_COLOR` turns the colours off.
+
+**Files.** Type `@` and part of a name, and press Enter to take the first match: `explain @src/app.py`.
+Dalal sends the file's text with your message, so the model does not have to look for it. This works
+for text files inside the folder. Put quotes around a name with spaces: `@"my notes.txt"`.
+
+**Undo.** `/undo` lists the files that your last request changed and puts them back once you agree.
+Use it again to go back one request further. It asks separately about a file that changed again
+since. It cannot undo what shell commands, MCP servers or plugins did, and it forgets everything
+when you leave Dalal, so keep using Git for work that matters.
+
+**Tokens.** A line after each reply says how many tokens went in and out. Every tool the model uses
+sends the conversation again, so the first number can be much larger than your message. The part
+"from cache" usually costs less. Dalal does not show money, because it does not know your prices.
+
+**Fewer tokens.** Every message carries the descriptions of all tools. To keep that small, Dalal sends
+only the names of a large MCP server's tools, and the model looks up the ones it needs. The first use
+of a tool then takes one more step. If your model does not find its tools, choose the server in `/mcp`
+and then "Send tool details every time". Turning off servers you do not need helps too.
+
+**When something does not work,** run `/doctor`, or `dalal doctor` if the chat does not open. It
+checks the key, the address, the model and each MCP server, and says how to fix what is wrong. It
+asks before it sends a test message.
+
+## Permissions
+Before Dalal writes a file or runs a command, it shows the exact change or command and asks:
+
+- **Yes** allows it once.
+- **No** refuses it, and the model carries on without it. The question starts here, so pressing
+  Enter by accident allows nothing.
+- **Always** allows that exact command, or that tool, until you leave or clear the chat. Not offered
+  for files outside the folder.
+
+The mode decides what is asked about. Change it with `/mode`, or for good in `dalal configure`:
 
 | Mode | Behaviour |
 | --- | --- |
@@ -43,16 +137,37 @@ Esc or Ctrl+C cancels a turn.
 In `auto`, shell commands can reach anything your account can. Use it only where that is fine.
 
 Keys come from the environment (the variables below, or the one named by `api_key_env`), then the
-system keyring. They are never written to a file, and commands the
-agent runs do not see them.
+system keyring. They are never written to a file, and commands the agent runs do not see them.
+
+## Set it up
+`dalal configure`, or `/configure` in a chat, opens a menu:
+
+- **Model and provider:** choose a service, enter its key, and pick a model from its list. Each one
+  you set up is saved under a name, so you can switch between them.
+- **Switch to a saved model,** or forget one.
+- **Add an MCP server,** and once you have one, turn servers on or off or remove them.
+- **Chat settings:** the permission mode and the colours.
+
+Run it again at any time. Your current values are filled in, so Enter keeps them, and Esc leaves a
+step without saving it. Before it saves a model it can send a short test message, which costs a few
+tokens and shows whether the key, the address and tool use all work.
+
+In a chat, changes work from your next message and the conversation goes on. After a change of
+service, key or MCP servers the model no longer has its private reasoning from before, but it still
+sees everything that was said. If a project's own settings win over yours, `/configure` says so.
 
 ## Models
-`dalal configure` asks for everything below and writes it to your config file.
+These can be chosen by name: Anthropic, OpenAI, Azure, Amazon Bedrock, Google Gemini, OpenRouter,
+Mistral, DeepSeek, xAI, Groq, Together AI, Hugging Face, Ollama and LM Studio. "Another server" takes
+the address of any other OpenAI-compatible one. If a service's usual key variable is set, such as
+`GEMINI_API_KEY` or `OPENROUTER_API_KEY`, setup uses it.
+
+In the config file they come down to four providers:
 
 | Provider | Models | Key variable |
 | --- | --- | --- |
 | `anthropic` | Claude | `ANTHROPIC_API_KEY` |
-| `openai_compat` | OpenAI, OpenRouter, Groq, Ollama and other compatible servers | `OPENAI_API_KEY` (OpenAI only) |
+| `openai_compat` | OpenAI and all compatible servers | `OPENAI_API_KEY` (OpenAI only) |
 | `azure` | GPT, Claude, DeepSeek, Grok, Llama, Mistral and others you have deployed | `AZURE_OPENAI_API_KEY` |
 | `bedrock` | Claude, Nova, Llama, Mistral, GPT and other chat models on AWS | `AWS_BEARER_TOKEN_BEDROCK` |
 
@@ -77,18 +192,28 @@ model: global.anthropic.claude-opus-5-6                     # /model lists what 
 ```
 
 To use an AWS profile, SSO or role instead of a key, install with
-`uv tool install . --with "openai[bedrock]"`. The packaged program supports only the key.
+`uv tool install --force --editable . --with "openai[bedrock]"`. The packaged program supports only
+the key.
 
 The model has to be able to use tools. Models for images, speech or embeddings do not work here.
 
 ## Add tools and instructions
-**MCP servers.** Variables written as `${NAME}` are filled in when the server starts, so secrets
-stay out of the file. Quote them, or your shell will fill them in first.
+**MCP servers.** The easy way is `dalal configure`, or `dalal mcp add` with nothing after it. Choose a
+command on this computer (such as `npx`, `uvx` or `docker`) or a remote address, then give it a name
+and a timeout. Dalal starts the server once, shows the tools it found, and saves it. If it fails you
+can change the settings and try again. In a chat, `/mcp` does the same and can use the new server at
+once. It also restarts a server that failed.
+
+If a server needs a key, enter the *name* of the environment variable that holds it. Only the name is
+stored, and the value is read when the server starts.
+
+The same in one line, where `${NAME}` stands for a variable. Quote it, or your shell fills it in:
 
 ```
 dalal mcp add memory -- npx -y @modelcontextprotocol/server-memory
 dalal mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
 dalal mcp list
+dalal mcp remove docs
 ```
 
 **Skills.** Put a folder with a `SKILL.md` in `~/.agents/skills`, or in `.dalal/skills` or
@@ -157,7 +282,7 @@ hello = "dalal_hello:register"
 Install plugins together with Dalal, then check them:
 
 ```
-uv tool install . --with ./examples/dalal-hello
+uv tool install --force --editable . --with ./examples/dalal-hello
 dalal plugins list
 ```
 
@@ -171,7 +296,7 @@ The full interface, with comments, is in `src/dalal/plugins/api.py`.
 ## Saved chats and scripts
 ```
 dalal session list              # chats from this folder; --all for every folder
-dalal session resume            # the latest one, or give an id
+dalal session resume            # the latest one, or give an id; in a chat: /resume
 dalal session export ID -o chat.md
 dalal run -t "Explain this project"
 dalal run -t - --json < request.txt
@@ -181,14 +306,17 @@ Chats are saved as plain text with keys removed, in the file that `dalal info` s
 asks questions: it refuses anything that needs approval unless you pass `--mode auto`.
 
 ## Release it
-1. Set the version in `pyproject.toml` and `src/dalal/__init__.py`.
-2. Push a tag such as `v0.1.0`. The release workflow runs the tests, builds the programs and
-   publishes them with checksums, a Homebrew formula and winget manifests.
-3. Homebrew: copy `dalal.rb` from the release to `Formula/` in a repository of yours called
+1. Set the same version in `pyproject.toml` and `src/dalal/__init__.py`. A test compares them.
+2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.2.0.md`.
+3. Push a tag such as `v0.2.0`. It must start with `v` and match the version. The
+   release workflow runs the tests, builds the programs and publishes them with checksums, a
+   Homebrew formula and winget manifests. A release made on the website with another tag, such as
+   `beta`, gets no programs, so the install commands above fail.
+4. Homebrew: copy `dalal.rb` from the release to `Formula/` in a repository of yours called
    `homebrew-tap`. People then run `brew install NIHAR-SARKAR/tap/dalal`.
-4. winget: put the three `.yaml` files in a folder, run `winget validate FOLDER`, and send them to
+5. winget: put the three `.yaml` files in a folder, run `winget validate FOLDER`, and send them to
    `microsoft/winget-pkgs` as a pull request.
-5. PyPI: run `uv build`, then `uv publish`. People need this version to use plugins:
+6. PyPI: run `uv build`, then `uv publish`. People need this version to use plugins:
    `uv tool install dalal-agent --with PLUGIN`.
 
 The programs are not signed, so Windows and macOS may warn about them.
@@ -203,8 +331,9 @@ uv run mypy src tests examples/dalal-hello/src
 uv run lint-imports
 ```
 
-Tests make no real API calls. Not tested: macOS, live model servers of any provider, a real
-`brew install`, and the GitHub workflows, which have only been checked with actionlint.
+Tests make no real API calls. They run on Windows, Linux and macOS for every push to GitHub. Not
+tested: live model servers of any provider, the chat in a macOS terminal, a real `brew install` or
+`winget install`, and the release workflow.
 
 ## License
 MIT, see `LICENSE`.

@@ -12,6 +12,7 @@ from typing import Any
 import mcp_types as types
 
 from dalal.core.ports import Preview, Risk, ToolCheck, ToolInputError, ToolResult, ToolSpec
+from dalal.core.schema import slim
 
 MAX_NAME = 64
 MAX_DESCRIPTION = 8_000
@@ -41,7 +42,7 @@ class McpTools:
                 ToolSpec(
                     name,
                     (tool.description or tool.name)[:MAX_DESCRIPTION],
-                    tool.input_schema,
+                    slim(tool.input_schema),
                     Risk.READ if trusted and read_only else Risk.EXECUTE,
                 )
             )

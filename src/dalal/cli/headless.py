@@ -14,6 +14,7 @@ from dalal.core.agent import Agent
 from dalal.core.context import Session
 from dalal.core.permissions import PermissionPolicy
 from dalal.core.ports import Decision, ToolRequest
+from dalal.storage.secrets import server_account
 from dalal.storage.sessions import SessionError
 
 
@@ -44,7 +45,7 @@ async def run_once(
         context_window=runtime.settings.context_window,
         redact=runtime.redact,
     )
-    session = Session()
+    session = Session(server=server_account(runtime.settings))
     reason = ev.FinishReason.ERROR
     labels: dict[str, str] = {}
     open_line = False
@@ -82,7 +83,7 @@ async def run_once(
             write("\n")
     finally:
         try:
-            runtime.save(session, provider.model)
+            runtime.save(session, runtime.settings.provider or "", provider.model)
         except SessionError as exc:
             warn(console, str(exc))
         await provider.aclose()

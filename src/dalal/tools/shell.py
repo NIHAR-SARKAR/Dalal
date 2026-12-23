@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from collections.abc import Iterable
+from collections.abc import Collection
 from pathlib import Path
 
 from pydantic import Field
@@ -68,11 +68,11 @@ class Shell(Tool[ShellArgs]):
     args_type = ShellArgs
 
     def __init__(
-        self, workspace: Workspace, *, shell: str | None = None, hidden_env: Iterable[str] = ()
+        self, workspace: Workspace, *, shell: str | None = None, hidden_env: Collection[str] = ()
     ) -> None:
         super().__init__(workspace)
         self.shell = shell or find_shell()
-        self._hidden_env = {name.upper() for name in hidden_env}
+        self._hidden_env = hidden_env  # may grow when the chat switches to another model
 
     @property
     def description(self) -> str:
@@ -89,7 +89,8 @@ class Shell(Tool[ShellArgs]):
         return Preview("Run a command", args.command, "command")
 
     async def run(self, args: ShellArgs) -> ToolResult:
-        env = {k: v for k, v in clean_env().items() if k.upper() not in self._hidden_env}
+        hidden = {name.upper() for name in self._hidden_env}
+        env = {k: v for k, v in clean_env().items() if k.upper() not in hidden}
         env |= {"PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
         result = await run_process(
             shell_argv(self.shell, args.command),

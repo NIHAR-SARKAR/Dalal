@@ -13,6 +13,8 @@ from pydantic import Field
 
 from dalal.core.ports import Preview, Risk, ToolInputError, ToolResult
 from dalal.tools.registry import Tool, ToolArgs
+from dalal.tools.undo import UndoLog
+from dalal.tools.workspace import Workspace
 
 T = TypeVar("T")
 
@@ -32,7 +34,7 @@ async def _in_thread(work: Callable[[], T]) -> T:
         raise ToolInputError(f"timed out after {TIMEOUT:.0f} seconds") from exc
 
 
-def _read_text(path: Path) -> str:
+def read_text(path: Path) -> str:
     """Decode a UTF-8 file, keeping its line endings. Drops a byte order mark."""
     if not path.exists():
         raise ToolInputError(f"no such file: {path.name}")
@@ -49,7 +51,7 @@ def _read_text(path: Path) -> str:
         raise ToolInputError("the file is not valid UTF-8 text") from exc
 
 
-def _write_text(path: Path, text: str) -> None:
+def _write_text(undo: UndoLog, path: Path, text: str) -> None:
     """Write UTF-8 exactly as given, keeping an existing byte order mark."""
     bom = b""
     if path.exists():
@@ -57,8 +59,7 @@ def _write_text(path: Path, text: str) -> None:
             raise ToolInputError(f"not a regular file: {path.name}")
         with path.open("rb") as file:
             bom = _BOM if file.read(3) == _BOM else b""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(bom + text.encode("utf-8"))
+    undo.write(path, bom + text.encode("utf-8"))
 
 
 def _diff(name: str, before: str, after: str) -> str:
@@ -100,7 +101,7 @@ class ReadFile(Tool[ReadFileArgs]):
 
     async def run(self, args: ReadFileArgs) -> ToolResult:
         path = self.workspace.resolve(args.path)
-        lines = _lines(await _in_thread(lambda: _read_text(path)))
+        lines = _lines(await _in_thread(lambda: read_text(path)))
         if not lines:
             return ToolResult("(the file is empty)")
         if args.offset > len(lines):
@@ -133,6 +134,10 @@ class WriteFile(Tool[WriteFileArgs]):
         "To change part of an existing file, use edit_file."
     )
 
+    def __init__(self, workspace: Workspace, undo: UndoLog | None = None) -> None:
+        super().__init__(workspace)
+        self.undo = undo or UndoLog()
+
     def paths(self, args: WriteFileArgs) -> tuple[Path, ...]:
         return (self.workspace.resolve(args.path),)
 
@@ -142,14 +147,14 @@ class WriteFile(Tool[WriteFileArgs]):
         if not await _in_thread(path.exists):
             return Preview(f"Create {name}", _diff(name, "", args.content), "diff")
         try:
-            before = await _in_thread(lambda: _read_text(path))
+            before = await _in_thread(lambda: read_text(path))
         except ToolInputError as exc:
             return Preview(f"Replace {name} ({exc})", args.content)
         return Preview(f"Replace {name}", _diff(name, before, args.content), "diff")
 
     async def run(self, args: WriteFileArgs) -> ToolResult:
         path = self.workspace.resolve(args.path)
-        await _in_thread(lambda: _write_text(path, args.content))
+        await _in_thread(lambda: _write_text(self.undo, path, args.content))
         count = len(_lines(args.content))
         return ToolResult(f"Wrote {count} lines to {self.workspace.display(path)}")
 
@@ -170,12 +175,16 @@ class EditFile(Tool[EditFileArgs]):
         "so include enough surrounding lines; or set replace_all to change every match."
     )
 
+    def __init__(self, workspace: Workspace, undo: UndoLog | None = None) -> None:
+        super().__init__(workspace)
+        self.undo = undo or UndoLog()
+
     def paths(self, args: EditFileArgs) -> tuple[Path, ...]:
         return (self.workspace.resolve(args.path),)
 
     def _edit(self, args: EditFileArgs) -> tuple[Path, str, str, int]:
         path = self.workspace.resolve(args.path)
-        original = _read_text(path)
+        original = read_text(path)
         text, old, new = original, args.old_text, args.new_text
         crlf = _uses_crlf(original)
         if crlf:  # the model sees and writes plain newlines
@@ -200,7 +209,7 @@ class EditFile(Tool[EditFileArgs]):
     async def run(self, args: EditFileArgs) -> ToolResult:
         def work() -> tuple[Path, int]:
             path, _, after, count = self._edit(args)
-            _write_text(path, after)
+            _write_text(self.undo, path, after)
             return path, count
 
         path, count = await _in_thread(work)

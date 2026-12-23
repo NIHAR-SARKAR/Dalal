@@ -14,6 +14,14 @@ class Mode(StrEnum):
     CHAT = "chat"
 
 
+MODE_HELP = {
+    Mode.SMART: "reads freely, asks before writing or running commands",
+    Mode.APPROVE: "asks before every tool",
+    Mode.AUTO: "runs everything, but still asks about files outside the folder",
+    Mode.CHAT: "no tools",
+}
+
+
 class Verdict(StrEnum):
     ALLOW = "allow"
     ASK = "ask"
@@ -42,6 +50,10 @@ class PermissionPolicy:
         """Stop asking about calls like this one. Ignored for paths outside the folder."""
         if request.can_remember:
             self._remembered.add(request.check.session_key)
+
+    def forget_tools(self, prefix: str) -> None:
+        """Ask again about tools whose names start like this: something else may answer now."""
+        self._remembered = {key for key in self._remembered if not key.startswith(prefix)}
 
     def forget_all(self) -> None:
         self._remembered.clear()

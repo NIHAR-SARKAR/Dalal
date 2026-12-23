@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, ClassVar, Generic, TypeVar
 
@@ -17,6 +17,7 @@ from dalal.core.ports import (
     ToolResult,
     ToolSpec,
 )
+from dalal.core.schema import slim
 from dalal.tools.workspace import Workspace
 
 
@@ -62,7 +63,7 @@ class BuiltinTools:
 
     async def list_tools(self) -> list[ToolSpec]:
         return [
-            ToolSpec(t.name, t.description, _schema(t.args_type), t.risk)
+            ToolSpec(t.name, t.description, slim(t.args_type.model_json_schema()), t.risk)
             for t in self._tools.values()
         ]
 
@@ -103,18 +104,3 @@ class BuiltinTools:
                 f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()
             )
             raise ToolInputError(f"invalid arguments: {problems}") from exc
-
-
-def _schema(args_type: type[ToolArgs]) -> dict[str, Any]:
-    schema = args_type.model_json_schema()
-    _drop_titles(schema)
-    return schema
-
-
-def _drop_titles(node: Mapping[str, Any]) -> None:
-    if isinstance(node, dict):
-        if isinstance(node.get("title"), str):
-            del node["title"]
-        for value in node.values():
-            if isinstance(value, dict):
-                _drop_titles(value)

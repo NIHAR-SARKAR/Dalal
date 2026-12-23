@@ -5,9 +5,12 @@ import re
 import time
 
 import pytest
+from rich.cells import cell_len
 from rich.console import Console
+from rich.text import Text
 
-from dalal.cli.animations import show_wordmark, working_line
+from dalal.cli.animations import flip, meter, working_line
+from dalal.cli.home import SECONDS, home, show_home
 from dalal.cli.render import (
     TurnRenderer,
     approval_panel,
@@ -15,7 +18,7 @@ from dalal.cli.render import (
     safe_text,
     split_finished,
 )
-from dalal.cli.theme import ASCII, DARK, LIGHT, UNICODE, pick_glyphs, pick_palette
+from dalal.cli.theme import ASCII, DARK, LIGHT, UNICODE, Glyphs, pick_glyphs, pick_palette
 from dalal.core import events as ev
 from dalal.core.ports import Preview, Risk, ToolCheck, ToolRequest
 
@@ -50,21 +53,56 @@ def test_glyph_fallback() -> None:
     assert pick_glyphs("utf-8") is UNICODE
     assert pick_glyphs("cp1252") is ASCII
     assert pick_glyphs(None) is ASCII
-    assert "".join((ASCII.tick, ASCII.cross, ASCII.spinner, ASCII.prompt, ASCII.dot)).isascii()
+    assert "".join((ASCII.tick, ASCII.cross, *ASCII.spinner, ASCII.prompt, ASCII.dot)).isascii()
 
 
-def test_wordmark_is_quick_and_skips_animation_when_asked() -> None:
+FACTS = [("ready", "model-a on azure"), ("folder", "C:/资料/project")]
+
+
+async def test_home_is_quick_and_skips_animation_when_asked() -> None:
     console = make_console(terminal=True)
     began = time.monotonic()
-    show_wordmark(console, DARK, unicode=True, animate=True)
-    assert time.monotonic() - began < 0.6
+    await show_home(console, DARK, UNICODE, FACTS, animate=True)
+    assert time.monotonic() - began < SECONDS + 0.3
     plain = make_console()
-    show_wordmark(plain, DARK, unicode=False, animate=False)
+    await show_home(plain, DARK, ASCII, FACTS[:1], animate=False)
     assert "\x1b" not in output(plain) and output(plain).isascii()
+    assert "model-a on azure" in output(plain)
+
+
+@pytest.mark.parametrize("width", [20, 45, 80])
+@pytest.mark.parametrize("glyphs", [UNICODE, ASCII])
+def test_home_fits_and_keeps_its_height(width: int, glyphs: Glyphs) -> None:
+    heights = set()
+    for step in range(11):
+        console = make_console(width=width)
+        console.print(home(DARK, glyphs, FACTS, width=width, done=step / 10))
+        lines = output(console).rstrip("\n").split("\n")
+        assert all(cell_len(line) <= width for line in lines)
+        heights.add(output(console).count("\n"))
+    assert len(heights) == 1  # nothing jumps while it plays
+
+
+def test_flip_settles_on_the_text() -> None:
+    line = Text("ready 资料", "bold")
+    assert flip(line, 0, DARK, ascii_only=True).plain.strip() == "资料"
+    assert flip(line, 1, DARK, ascii_only=True) is line
+    assert cell_len(flip(line, 0.5, DARK, ascii_only=True).plain) == cell_len(line.plain)
 
 
 def test_working_line() -> None:
-    assert working_line(ASCII, 3.2, "shell ls").plain == "| shell ls  3s - Esc to cancel"
+    line = working_line(DARK, ASCII, 3.2, "shell ls", hint="Esc to cancel")
+    assert line.plain == "| shell ls  3s - Esc to cancel"
+    lines = [working_line(DARK, UNICODE, step / 10 + 0.01, "x").plain for step in range(8)]
+    assert all(cell_len(line) == cell_len(lines[0]) and "\n" not in line for line in lines)
+    assert len({line[:2] for line in lines}) == 8  # it turns
+
+
+def test_meter() -> None:
+    assert meter(0, ASCII) == ("", "----------")
+    assert meter(0.01, ASCII) == ("=", "---------")
+    assert meter(0.85, ASCII) == ("=========", "-")
+    assert meter(3, ASCII) == ("==========", "")
 
 
 def test_safe_text_shows_hidden_characters() -> None:

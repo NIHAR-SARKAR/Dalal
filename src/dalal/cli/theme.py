@@ -41,9 +41,22 @@ class Palette:
             {
                 "prompt": f"bold {self.primary}",
                 "warning": f"bold {self.warning}",
+                "title": "bold",
+                "active": "bold",
+                "choice": self.muted,
+                "muted": self.muted,
+                "validation-toolbar": f"noreverse {self.warning}",
                 "bottom-toolbar": f"noreverse {self.muted}",
                 "bottom-toolbar.mode": f"noreverse {self.primary}",
                 "bottom-toolbar.auto": f"noreverse {self.warning}",
+                "bottom-toolbar.full": f"noreverse {self.error}",
+                "completion-menu": "bg:default",
+                "completion-menu.completion": f"bg:default {self.muted}",
+                "completion-menu.completion.current": f"bg:default reverse {self.primary}",
+                "completion-menu.meta.completion": f"bg:default {self.muted}",
+                "completion-menu.meta.completion.current": f"bg:default {self.muted}",
+                "scrollbar.background": "bg:default",
+                "scrollbar.button": "bg:default",
             }
         )
 
@@ -77,11 +90,48 @@ class Glyphs:
     cross: str
     prompt: str
     dot: str
-    spinner: str
+    spinner: tuple[str, ...]
+    """All of the same width."""
+    bar: str
+    on: str
+    off: str
+    full: str
+    empty: str
+    up: str
+    down: str
+    ascii_only: bool = False
 
 
-UNICODE = Glyphs("✓", "✗", "❯", "·", "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")  # noqa: RUF001
-ASCII = Glyphs("+", "x", ">", "-", "|/-\\")
+UNICODE = Glyphs(
+    tick="✓",
+    cross="✗",
+    prompt="❯",  # noqa: RUF001
+    dot="·",
+    # A circle of eight dots, two characters wide, with a gap that goes round.
+    spinner=("⢎⡠", "⢎⡁", "⢎⠑", "⠎⠱", "⠊⡱", "⢈⡱", "⢄⡱", "⢆⡰"),
+    bar="▌",
+    on="●",
+    off="○",
+    full="━",
+    empty="─",
+    up="↑",
+    down="↓",
+)
+ASCII = Glyphs(
+    tick="+",
+    cross="x",
+    prompt=">",
+    dot="-",
+    spinner=("|", "/", "-", "\\"),
+    ascii_only=True,
+    bar=">",
+    on="*",
+    off="o",
+    full="=",
+    empty="-",
+    up="^",
+    down="v",
+)
 
 
 def pick_glyphs(encoding: str | None) -> Glyphs:

@@ -27,6 +27,8 @@ class Session:
     """What the user asked most recently. Kept word for word when history is summarised."""
     prefix_digest: str | None = None
     """Identifies the system prompt and tools that the history was built with."""
+    server: str = ""
+    """Identifies where the last reply came from. Opaque blocks are of no use elsewhere."""
 
     def use_prefix(self, digest: str) -> None:
         """Record the current system prompt and tools.
@@ -37,6 +39,16 @@ class Session:
         if self.prefix_digest not in (None, digest):
             self.messages = without_opaque(self.messages)
         self.prefix_digest = digest
+
+    def use_server(self, server: str) -> None:
+        """Record where the next message goes, and drop what only the last server can read."""
+        if self.server not in ("", server):
+            self.forget_reasoning()
+        self.server = server
+
+    def forget_reasoning(self) -> None:
+        """Drop opaque blocks before another server or account sees the history."""
+        self.messages = without_opaque(self.messages)
 
     def needs_compaction(self, context_window: int | None) -> bool:
         if not context_window or len(self.messages) < 2:

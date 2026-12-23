@@ -7,9 +7,6 @@ from collections.abc import Mapping
 from typing import Protocol
 from urllib.parse import urlsplit
 
-import keyring
-import keyring.errors
-
 from dalal.storage.config import PROVIDERS, Settings
 
 SERVICE = "dalal"
@@ -26,7 +23,12 @@ class SecretStore(Protocol):
 
 
 class KeyringStore:
+    """The library is imported on demand: it loads slowly, and a variable may hold the key."""
+
     def get(self, account: str) -> str | None:
+        import keyring
+        import keyring.errors
+
         try:
             return keyring.get_password(SERVICE, account)
         except keyring.errors.NoKeyringError:
@@ -35,6 +37,9 @@ class KeyringStore:
             raise SecretStoreError(f"The system keyring failed: {type(exc).__name__}") from exc
 
     def set(self, account: str, secret: str) -> None:
+        import keyring
+        import keyring.errors
+
         try:
             keyring.set_password(SERVICE, account, secret)
         except keyring.errors.NoKeyringError as exc:
@@ -43,10 +48,30 @@ class KeyringStore:
             raise SecretStoreError(f"The system keyring failed: {type(exc).__name__}") from exc
 
 
+class SessionKeys:
+    """Remembers keys until Dalal closes, so that one works even without a keyring."""
+
+    def __init__(self, store: SecretStore) -> None:
+        self._store = store
+        self._typed: dict[str, str] = {}
+
+    def get(self, account: str) -> str | None:
+        return self._typed.get(account) or self._store.get(account)
+
+    def set(self, account: str, secret: str) -> None:
+        self._typed[account] = secret
+        self._store.set(account, secret)
+
+
 def key_account(settings: Settings) -> str:
     """Keyring entry name. It includes the server so a key is only sent where it belongs."""
     parts = urlsplit(settings.effective_base_url)
     return f"{settings.provider}@{parts.scheme}://{parts.netloc}"
+
+
+def server_account(settings: Settings) -> str:
+    """Tells one server, API or account from another. Holds no key."""
+    return " ".join(filter(None, [key_account(settings), settings.api, settings.api_key_env]))
 
 
 def key_env_name(settings: Settings) -> str | None:

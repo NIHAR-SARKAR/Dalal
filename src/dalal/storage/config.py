@@ -77,6 +77,9 @@ class _Server(BaseModel):
     """Seconds allowed for starting, and for each call."""
     trusted: bool = False
     """Believe the server when it marks a tool read-only. Ignored in project settings."""
+    tool_details: Literal["auto", "always", "on_demand"] = "auto"
+    """When the model gets the descriptions of its tools. `auto`: with every request if they are
+    short, and otherwise when it asks for them."""
 
 
 class StdioServer(_Server):
@@ -103,20 +106,39 @@ ServerConfig = Annotated[StdioServer | HttpServer, Field(discriminator="type")]
 _SERVER_NAME = re.compile(r"[A-Za-z0-9](?:_?[A-Za-z0-9-]){0,30}")
 
 
-class Settings(BaseModel):
+class Profile(BaseModel):
+    """A model and where it runs. Never holds a key, only the name of its variable."""
+
     model_config = ConfigDict(extra="forbid")
 
     provider: str | None = None
     model: str | None = None
-    mode: Mode = Mode.SMART
-    max_turns: int = Field(default=40, ge=1)
-    theme: Literal["auto", "dark", "light"] = "auto"
     base_url: str | None = None
     api: Literal["chat", "responses", "messages"] | None = None
     """Which API to use, where a server has several."""
     api_key_env: str | None = None
     max_tokens: int | None = Field(default=None, ge=1)
     context_window: int | None = Field(default=None, ge=1)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("must be an http or https address")
+        if parts.username or parts.password:
+            raise ValueError("must not contain a user name or password")
+        return value.rstrip("/")
+
+
+class Settings(Profile):
+    mode: Mode = Mode.SMART
+    max_turns: int = Field(default=40, ge=1)
+    theme: Literal["auto", "dark", "light"] = "auto"
+    profiles: dict[str, Profile] = Field(default_factory=dict)
+    """Models to switch between. Read only from the user's own config, see `read_profiles`."""
     extensions: dict[str, ServerConfig] = Field(default_factory=dict)
     """MCP servers by name."""
     disabled_plugins: list[str] = Field(default_factory=list)
@@ -132,17 +154,10 @@ class Settings(BaseModel):
                 )
         return value
 
-    @field_validator("base_url")
-    @classmethod
-    def _check_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        parts = urlsplit(value)
-        if parts.scheme not in {"http", "https"} or not parts.hostname:
-            raise ValueError("must be an http or https address")
-        if parts.username or parts.password:
-            raise ValueError("must not contain a user name or password")
-        return value.rstrip("/")
+    @property
+    def profile(self) -> dict[str, Any]:
+        """The settings that describe the model. Unset ones are None, so all are replaced."""
+        return {key: getattr(self, key) for key in Profile.model_fields}
 
     @property
     def effective_base_url(self) -> str:
@@ -238,6 +253,18 @@ def merge(*layers: Mapping[str, Any]) -> Settings:
         if servers:
             merged["extensions"] = servers
     return _validate(merged, "The combined configuration")
+
+
+def change(settings: Settings, changes: Mapping[str, Any]) -> Settings:
+    """Settings with some values replaced. None puts a value back to its default."""
+    data = settings.model_dump() | dict(changes)
+    return _validate({k: v for k, v in data.items() if v is not None}, "These settings")
+
+
+def read_profiles(path: Path) -> dict[str, Settings]:
+    """The user's saved models by name."""
+    saved = read_config(path).get("profiles") or {}
+    return {name: merge(profile) for name, profile in saved.items()}
 
 
 def _validate(data: Mapping[str, Any], source: str) -> Settings:

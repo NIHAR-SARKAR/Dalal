@@ -1,32 +1,30 @@
+"""`dalal configure`, with scripted answers."""
+
 from __future__ import annotations
 
-import io
-from collections.abc import Mapping
+import sys
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
-from dalal.cli.commands.configure import configure
-from dalal.core.ports import ModelInfo, ProviderError
+from dalal.cli.commands import configure as steps
+from dalal.cli.commands.servers import add_server, remove_server
+from dalal.cli.commands.services import CUSTOM, current_service, services
+from dalal.cli.commands.setup import Setup
+from dalal.cli.prompts import Cancelled
+from dalal.cli.theme import DARK, UNICODE
+from dalal.core.messages import Message
+from dalal.core.ports import ModelInfo, ProviderCompleted, ProviderError, ProviderEvent, StopReason
 from dalal.storage import config as cfg
 from dalal.storage.secrets import SecretStoreError
-from tests.test_cli_render import make_console
+from tests.fakes import ScriptedPrompts
+from tests.test_cli_render import make_console, output
 from tests.test_storage import MemoryStore
 
-
-class ListingProvider:
-    model = ""
-
-    def __init__(self, models: list[ModelInfo] | None) -> None:
-        self._models = models
-
-    async def list_models(self) -> list[ModelInfo]:
-        if self._models is None:
-            raise ProviderError("offline")
-        return self._models
-
-    async def aclose(self) -> None: ...
+SERVER = str(Path(__file__).with_name("mcp_server.py"))
 
 
 class NoKeyring(MemoryStore):
@@ -34,108 +32,308 @@ class NoKeyring(MemoryStore):
         raise SecretStoreError("This system has no keyring")
 
 
-async def run_configure(
-    path: Path,
-    answers: list[str],
-    *,
-    models: list[ModelInfo] | None = None,
-    store: MemoryStore | None = None,
-    env: Mapping[str, str] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], str]:
-    made: dict[str, Any] = {}
-    hidden: list[bool] = []
+class Rig:
+    def __init__(
+        self,
+        path: Path,
+        *answers: Any,
+        models: list[ModelInfo] | None = None,
+        store: MemoryStore | None = None,
+        env: Mapping[str, str] | None = None,
+        failure: str = "",
+        **saved: Any,
+    ) -> None:
+        self.path = path / "config.yaml"
+        if saved:
+            cfg.save_user_config(self.path, saved)
+        self.prompts = ScriptedPrompts(*answers)
+        self.store = store or MemoryStore()
+        self.models, self.failure = models, failure
+        self.made: list[dict[str, Any]] = []
+        self.tested: list[str] = []
+        self.console = make_console(width=200)
+        self.setup = Setup(
+            self.console, DARK, UNICODE, self.prompts, False, self.path, env or {}, self.store, self
+        )
 
-    def make(kind: str, **options: Any) -> Any:
-        made.update(options, kind=kind)
-        return ListingProvider(models)
+    def __call__(self, kind: str, **options: Any) -> Any:
+        self.made.append({"kind": kind, **options})
+        return _Client(self, options["model"])
 
-    async def ask(question: str, hide: bool) -> str:
-        if "API key" in question:
-            hidden.append(hide)
-        return answers.pop(0)
+    async def choose_model(self) -> dict[str, Any]:
+        await steps.choose_model(self.setup)
+        return self.saved()
 
-    console = make_console()
-    await configure(
-        console=console,
-        ask=ask,
-        config_path=path,
-        env=env or {},
-        store=store or MemoryStore(),
-        make_provider=make,
-    )
-    assert answers == [] and all(hidden)
-    assert isinstance(console.file, io.StringIO)
-    return cfg.read_config(path), made, console.file.getvalue()
+    def saved(self) -> dict[str, Any]:
+        assert self.prompts.answers == []
+        return cfg.read_config(self.path)
+
+    @property
+    def text(self) -> str:
+        return output(self.console)
 
 
-async def test_configure_anthropic(tmp_path: Path) -> None:
-    store = MemoryStore()
+class _Client:
+    def __init__(self, rig: Rig, model: str) -> None:
+        self._rig, self.model = rig, model
+
+    async def list_models(self) -> list[ModelInfo]:
+        if self._rig.models is None:
+            raise ProviderError("offline")
+        return self._rig.models
+
+    async def stream(self, *_: Any, **__: Any) -> AsyncIterator[ProviderEvent]:
+        self._rig.tested.append(self.model)
+        if self._rig.failure:
+            raise ProviderError(self._rig.failure)
+        yield ProviderCompleted(Message(role="assistant", blocks=()), StopReason.END)
+
+    async def aclose(self) -> None: ...
+
+
+# --- models ---
+
+
+async def test_anthropic(tmp_path: Path) -> None:
     models = [ModelInfo("m-one", 1000, 100), ModelInfo("m-two", 2000, 128_000)]
-    path = tmp_path / "config.yaml"
-    path.write_text("theme: light\nmode: approve\n")
-    saved, made, text = await run_configure(
-        path, ["x", "1", "the-secret-key", "9", "2"], models=models, store=store
+    rig = Rig(
+        tmp_path,
+        *("Anthropic", "", "the-secret-key", "m-two", "Yes"),
+        models=models,
+        theme="light",
+        mode="approve",
     )
-    assert saved == {
+    assert await rig.choose_model() == {
         "theme": "light",
         "mode": "approve",
         "provider": "anthropic",
         "model": "m-two",
         "context_window": 2000,
         "max_tokens": 64_000,
+        "profiles": {
+            "Anthropic": {
+                "provider": "anthropic",
+                "model": "m-two",
+                "context_window": 2000,
+                "max_tokens": 64_000,
+            }
+        },
     }
-    assert store.entries == {"anthropic@https://api.anthropic.com": "the-secret-key"}
-    assert made["api_key"] == "the-secret-key"
-    assert "the-secret-key" not in text + path.read_text()
+    assert rig.prompts.refused == ["This service needs a key."]
+    assert rig.store.entries == {"anthropic@https://api.anthropic.com": "the-secret-key"}
+    assert rig.made[0]["api_key"] == "the-secret-key" and rig.tested == ["m-two"]
+    assert "the-secret-key" not in rig.text + rig.path.read_text()
 
 
-async def test_configure_local_server_without_a_key(tmp_path: Path) -> None:
-    saved, made, text = await run_configure(
-        tmp_path / "c.yaml", ["2", "http://localhost:11434/v1", "", "my-model", "8,192"]
+async def test_named_service(tmp_path: Path) -> None:
+    rig = Rig(
+        tmp_path,
+        *("OpenRouter", "vendor/any", "128k", "No"),
+        models=[ModelInfo("vendor/listed")],
+        env={"OPENROUTER_API_KEY": "from-env", "OPENAI_API_KEY": "not-this"},
     )
-    assert "offline" in text
-    assert made["api_key"] is None
-    assert saved["base_url"] == "http://localhost:11434/v1"
+    saved = await rig.choose_model()
+    assert saved["base_url"] == "https://openrouter.ai/api/v1"
+    assert saved["api_key_env"] == "OPENROUTER_API_KEY" and rig.made[0]["api_key"] == "from-env"
+    assert (saved["model"], saved["context_window"]) == ("vendor/any", 128_000)
+    assert rig.tested == [] and "Using the API key in OPENROUTER_API_KEY" in rig.text
+
+
+async def test_local_server_needs_no_key(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, "Ollama", "localhost:9/v1", "", "my-model", "x", "8,192", "No")
+    saved = await rig.choose_model()
+    assert "offline" in rig.text and rig.made[0]["api_key"] is None
+    assert saved["base_url"] == "http://localhost:9/v1"
     assert (saved["model"], saved["context_window"]) == ("my-model", 8192)
+    assert len(rig.prompts.refused) == 2
 
 
-async def test_configure_never_writes_the_key_when_there_is_no_keyring(tmp_path: Path) -> None:
-    path = tmp_path / "c.yaml"
-    saved, _, text = await run_configure(
-        path, ["2", "https://x.example/v1", "the-secret-key", "m", ""], store=NoKeyring()
-    )
-    assert "the-secret-key" not in path.read_text() + text
-    assert saved["api_key_env"] == "DALAL_API_KEY" and "Set DALAL_API_KEY" in text
+async def test_changing_the_model_keeps_the_rest(tmp_path: Path) -> None:
+    """Enter all the way through keeps what was there."""
+    before: dict[str, Any] = {
+        "provider": "azure",
+        "base_url": "https://r.openai.azure.com",
+        "api": "chat",
+        "model": "deployed",
+        "context_window": 5000,
+        "mode": "smart",
+    }
+    store = MemoryStore(**{"azure@https://r.openai.azure.com": "stored"})
+    rig = Rig(tmp_path, None, "", None, "", "", "", "Yes", "", store=store, **before)
+    saved = await rig.choose_model()
+    assert saved.pop("profiles") == {"Azure": {k: v for k, v in before.items() if k != "mode"}}
+    assert saved == before
+    assert rig.made[-1]["api_key"] == "stored" and rig.made[-1]["api"] == "chat"
 
 
-async def test_configure_uses_the_environment_key(tmp_path: Path) -> None:
-    _, made, text = await run_configure(
-        tmp_path / "c.yaml", ["1", "m", ""], env={"ANTHROPIC_API_KEY": "from-env"}
-    )
-    assert made["api_key"] == "from-env" and "ANTHROPIC_API_KEY" in text
-
-
-@pytest.mark.parametrize(("choice", "api"), [("1", "responses"), ("2", "messages"), ("3", "chat")])
-async def test_configure_azure(tmp_path: Path, choice: str, api: str) -> None:
-    store = MemoryStore()
+@pytest.mark.parametrize(
+    ("kind", "api"), [("OpenAI", "responses"), ("Claude", "messages"), ("Any other", "chat")]
+)
+async def test_azure(tmp_path: Path, kind: str, api: str) -> None:
     pasted = "r.openai.azure.com/openai/deployments/d?api-version=1"
-    saved, made, _ = await run_configure(
-        tmp_path / "c.yaml",
-        ["3", " ", "ftp://x", pasted, choice, "the-secret-key", "my-deployment", ""],
-        store=store,
-    )
+    rig = Rig(tmp_path, "Azure", "", "ftp://x", pasted, kind, "the-secret-key", "mine", "", "Yes")
+    saved = await rig.choose_model()
     assert saved["base_url"] == "https://r.openai.azure.com/openai/deployments/d"
-    assert (saved["provider"], saved["api"], saved["model"]) == ("azure", api, "my-deployment")
-    assert made["api"] == api
-    assert store.entries == {"azure@https://r.openai.azure.com": "the-secret-key"}
+    assert (saved["provider"], saved["api"], saved["model"]) == ("azure", api, "mine")
+    assert rig.made[-1]["api"] == api and len(rig.prompts.refused) == 2
+    assert rig.store.entries == {"azure@https://r.openai.azure.com": "the-secret-key"}
 
 
-async def test_configure_bedrock(tmp_path: Path) -> None:
-    saved, made, _ = await run_configure(
-        tmp_path / "c.yaml",
-        ["4", "nowhere", "", "", "1", ""],
+async def test_bedrock(tmp_path: Path) -> None:
+    rig = Rig(
+        tmp_path,
+        *("Amazon Bedrock", "nowhere", "eu-south-2", "", "global.x", "", "Yes"),
         models=[ModelInfo("global.x")],
-        env={"AWS_REGION": "eu-west-1"},
+        env={"AWS_REGION": "ap-east-1"},
     )
-    assert saved["base_url"] == "https://bedrock-runtime.eu-west-1.amazonaws.com"
-    assert saved["model"] == "global.x" and "api" not in saved and made["api_key"] is None
+    saved = await rig.choose_model()
+    assert rig.prompts.offered[1][0] == "ap-east-1"
+    assert saved["base_url"] == "https://bedrock-runtime.eu-south-2.amazonaws.com"
+    assert saved["model"] == "global.x" and "api" not in saved and rig.made[0]["api_key"] is None
+
+
+async def test_without_a_keyring_the_key_is_never_written(tmp_path: Path) -> None:
+    rig = Rig(
+        tmp_path,
+        *("Another server", "https://x.example/v1", "the-secret-key", "m", "", "No"),
+        store=NoKeyring(),
+    )
+    saved = await rig.choose_model()
+    assert "the-secret-key" not in rig.path.read_text() + rig.text
+    assert saved["api_key_env"] == "DALAL_API_KEY" and "Set DALAL_API_KEY" in rig.text
+
+
+async def test_failed_test_message(tmp_path: Path) -> None:
+    start = ("Anthropic", "the-secret-key", "m", "", "Yes")
+    broken: dict[str, Any] = {"failure": "no tools: the-secret-key", "models": [ModelInfo("m")]}
+    rig = Rig(tmp_path, *start, "No", **broken)
+    with pytest.raises(Cancelled):
+        await rig.choose_model()
+    assert "no tools: [redacted]" in rig.text and not rig.path.exists()
+    assert (await Rig(tmp_path, *start, "Yes", **broken).choose_model())["model"] == "m"
+
+
+def test_services_are_usable_and_recognised() -> None:
+    names = [s.name for s in services()]
+    assert len(names) == len(set(names))
+    for service in services():
+        address = service.base_url or "https://r.openai.azure.com"
+        if service.provider == "bedrock":
+            address = "https://bedrock-runtime.us-east-1.amazonaws.com"
+        elif service.provider == "anthropic":
+            address = "https://api.anthropic.com"
+        elif service is CUSTOM:
+            address = "https://unknown.example/v1"
+        settings = cfg.merge({"provider": service.provider, "base_url": address})
+        settings.check_provider()
+        assert current_service(settings) == service
+
+
+# --- the menu, MCP servers and chat settings ---
+
+
+async def test_menu(tmp_path: Path) -> None:
+    rig = Rig(
+        tmp_path,
+        *("Chat settings", "auto", Cancelled),  # Esc in a step returns to the menu
+        *("Chat settings", "auto", "light"),
+        *("Model and provider", Cancelled),
+        "Done",
+        mode="smart",
+    )
+    await steps.configure(rig.setup)
+    assert rig.saved() == {"mode": "auto", "theme": "light"}
+    assert rig.prompts.offered[0] == [
+        *("Model and provider", "Add an MCP server", "Chat settings", "Done")
+    ]
+    assert "anything your account can" in rig.text
+
+
+async def test_add_toggle_and_remove_a_server(tmp_path: Path) -> None:
+    command = f'"{sys.executable}" "{SERVER}" stdio'
+    rig = Rig(
+        tmp_path,
+        *("Add an MCP server", "A command on this computer", "bad__name", "calc"),
+        *('"open', command, "not-a-name", "SOME_TOKEN", "0", "30", "No"),
+        *("Turn MCP servers on or off", []),
+        *("Remove an MCP server", "calc", "No"),
+        Cancelled,
+        env={"SOME_TOKEN": "the-secret-value"},
+        extensions={"docs": {"type": "http", "url": "https://a/mcp"}},
+    )
+    await steps.configure(rig.setup)
+    servers = rig.saved()["extensions"]
+    assert servers["calc"] == {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": [SERVER, "stdio"],
+        "env": {"SOME_TOKEN": "${SOME_TOKEN}"},
+        "timeout": 30.0,
+        "trusted": False,
+        "enabled": False,
+    }
+    assert servers["docs"]["enabled"] is False and len(rig.prompts.refused) == 4
+    assert "calc works. It has 5 tools." in rig.text and "add, " in rig.text
+    assert "the-secret-value" not in rig.text + rig.path.read_text()
+
+
+async def test_a_server_that_fails(tmp_path: Path) -> None:
+    def rig(*after: Any) -> Rig:
+        return Rig(
+            tmp_path,
+            *("A remote address", "web", "http://127.0.0.1:9/mcp"),
+            *("Yes, a bearer token", "WEB_TOKEN", "5", "No"),
+            *after,
+        )
+
+    dropped = rig("Forget it")
+    with pytest.raises(Cancelled):
+        await add_server(dropped.setup)
+    assert dropped.saved() == {} and "WEB_TOKEN is not set" in dropped.text
+    kept = rig("Save it anyway")
+    await add_server(kept.setup)
+    text = yaml.safe_dump(kept.saved())
+    assert "Bearer ${WEB_TOKEN}" in text
+
+
+async def test_removing_the_last_server(tmp_path: Path) -> None:
+    server = {"type": "http", "url": "https://a/mcp"}
+    rig = Rig(tmp_path, "docs", "Yes", extensions={"docs": server})
+    await remove_server(rig.setup)
+    assert rig.saved() == {}
+
+
+# --- saved models ---
+
+
+async def test_saved_models(tmp_path: Path) -> None:
+    """The model from before is kept, names are suggested, and one can be switched and dropped."""
+    first: dict[str, Any] = {"provider": "anthropic", "model": "old", "context_window": 9}
+    store = MemoryStore(**{"anthropic@https://api.anthropic.com": "k"})
+    rig = Rig(
+        tmp_path,
+        *("Model and provider", "Ollama", "", "small", "", "No", ""),
+        *("Model and provider", "Ollama", "", "large", "", "No", ""),
+        *("Model and provider", "Ollama", "", "third", "", "No", "Anthropic", "No", "Mine"),
+        *("Switch to a saved model", "Anthropic"),
+        *("Forget a saved model", "Ollama", "Yes"),
+        "Done",
+        store=store,
+        **first,
+    )
+    await steps.configure(rig.setup)
+    saved = rig.saved()
+    assert list(saved["profiles"]) == ["Anthropic", "Ollama large", "Mine"]
+    assert saved["profiles"]["Mine"]["model"] == "third"
+    # Nothing of Ollama is left behind, or its address would get the other key.
+    assert {k: v for k, v in saved.items() if k != "profiles"} == first
+    assert "Switch to a saved model" not in rig.prompts.offered[0]
+
+
+async def test_a_project_cannot_add_saved_models(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    assert cfg.read_profiles(config) == {}
+    cfg.save_user_config(config, {"profiles": {"mine": {"provider": "anthropic", "model": "m"}}})
+    assert list(cfg.read_profiles(config)) == ["mine"]
+    with pytest.raises(cfg.ConfigError):
+        cfg.parse_config("profiles: {x: {provider: anthropic, api_key: secret}}", "file")

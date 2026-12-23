@@ -13,14 +13,14 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
-from prompt_toolkit import PromptSession
 from rich.console import Console
 from rich.text import Text
 
 from dalal import __version__
-from dalal.cli.animations import show_wordmark
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
+from dalal.cli.commands.configure import choose_model
 from dalal.cli.commands.configure import configure as run_configure
+from dalal.cli.commands.doctor import Doctor
 from dalal.cli.commands.manage import (
     mcp_app,
     parse_pairs,
@@ -29,9 +29,14 @@ from dalal.cli.commands.manage import (
     session_app,
     skills_app,
 )
+from dalal.cli.commands.servers import add_server
+from dalal.cli.commands.setup import Setup
 from dalal.cli.headless import run_once
+from dalal.cli.prompts import Cancelled, TerminalPrompts, show_heading
 from dalal.cli.repl import Repl
 from dalal.cli.startup import (
+    accept_project,
+    accept_servers,
     all_recipes,
     all_skills,
     config_path,
@@ -44,13 +49,20 @@ from dalal.cli.startup import (
     provider_maker,
     session_store,
 )
-from dalal.cli.theme import UNICODE, pick_glyphs, pick_palette
+from dalal.cli.theme import pick_glyphs, pick_palette
 from dalal.core.context import Session
 from dalal.plugins.loader import Plugins, plugins_available
+from dalal.providers import prepare as prepare_provider
 from dalal.recipes import RecipeError, RecipeFile, pick_recipe
 from dalal.storage import config as cfg
 from dalal.storage.project import Project, read_project
-from dalal.storage.secrets import KeyringStore, SecretStoreError, find_api_key, key_env_name
+from dalal.storage.secrets import (
+    KeyringStore,
+    SecretStoreError,
+    SessionKeys,
+    find_api_key,
+    key_env_name,
+)
 from dalal.storage.sessions import SessionError
 from dalal.tools.search import WORKER_FLAG
 from dalal.tools.shell import find_shell
@@ -146,7 +158,7 @@ def _start_chat(flags: dict[str, Any], *, animate: bool, session: Session | None
         asyncio.run(_chat(flags, animate=animate, session=session))
     except _ERRORS as exc:
         raise fail(str(exc)) from exc
-    except (KeyboardInterrupt, EOFError):
+    except (KeyboardInterrupt, EOFError, Cancelled):
         raise typer.Exit(130) from None
 
 
@@ -196,17 +208,18 @@ def run(
 
 
 @app.command()
-def configure() -> None:
-    """Choose a provider and model, and store an API key."""
+def configure(no_anim: NoAnimOption = False) -> None:
+    """Choose a model, add MCP servers and change settings."""
     if not _interactive():
         raise fail("`dalal configure` asks questions, so it needs a terminal.")
     try:
         console = make_console()
-        asyncio.run(_configure(console, installed_plugins(console)))
+        setup = _setup(console, installed_plugins(console), animate=not no_anim)
+        asyncio.run(run_configure(setup))
     except cfg.ConfigError as exc:
         raise fail(str(exc)) from exc
     except (KeyboardInterrupt, EOFError):
-        raise fail("Cancelled. Nothing was saved to the configuration.") from None
+        raise typer.Exit(130) from None
 
 
 @app.command()
@@ -263,24 +276,66 @@ def info() -> None:
         console.print(line, soft_wrap=True)
 
 
+@app.command()
+def doctor() -> None:
+    """Look for problems with the setup, and say how to fix them."""
+    try:
+        works = asyncio.run(_doctor())
+    except _ERRORS as exc:
+        raise fail(str(exc)) from exc
+    except (KeyboardInterrupt, EOFError):
+        raise typer.Exit(130) from None
+    if not works:
+        raise typer.Exit(1)
+
+
+async def _doctor() -> bool:
+    console = make_console()
+    folder = Path.cwd().resolve()
+    setup = _setup(console, installed_plugins(console), animate=_interactive())
+    project = await accept_project(console, folder, None)
+    settings = merge_settings(project.config, {})
+    settings.check_provider()
+    from_project = set(project.config.get("extensions") or {})
+    servers = await accept_servers(console, folder, settings, from_project, None)
+    show_heading(console, setup.palette, setup.glyphs, "CHECKING YOUR SETUP")
+    return await Doctor(setup, settings, session_store(), servers=servers, ask=_interactive()).run()
+
+
 # --- helpers ---
 
 
-async def _ask(question: str, hidden: bool = False) -> str:
-    # A new session each time, so that a hidden answer never enters any history.
-    session: PromptSession[str] = PromptSession()
-    return await session.prompt_async(question, is_password=hidden)
-
-
-async def _configure(console: Console, plugins: Plugins) -> None:
-    await run_configure(
+def _setup(console: Console, plugins: Plugins, *, animate: bool) -> Setup:
+    theme = cfg.read_config(config_path()).get("theme") or "auto"
+    palette, glyphs = pick_palette(theme, os.environ), pick_glyphs(console.encoding)
+    console.push_theme(palette.rich())
+    animate = animate and console.is_terminal and not console.is_dumb_terminal
+    return Setup(
         console=console,
-        ask=_ask,
+        palette=palette,
+        glyphs=glyphs,
+        prompts=TerminalPrompts(console, lambda: palette, glyphs, animate=animate),
+        animate=animate,
         config_path=config_path(),
         env=os.environ,
-        store=KeyringStore(),
+        store=SessionKeys(KeyringStore()),
         make_provider=provider_maker(plugins),
     )
+
+
+def add_server_by_questions() -> None:
+    """`dalal mcp add` without arguments."""
+    if not _interactive():
+        raise fail("Give a name and a command after --, or --url.")
+    console = make_console()
+    try:
+        setup = _setup(console, Plugins(), animate=True)
+        show_heading(console, setup.palette, setup.glyphs, "ADD AN MCP SERVER")
+        asyncio.run(add_server(setup))
+    except cfg.ConfigError as exc:
+        raise fail(str(exc)) from exc
+    except (KeyboardInterrupt, EOFError, Cancelled):
+        raise typer.Exit(130) from None
 
 
 def _write(text: str) -> None:
@@ -315,21 +370,28 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
     console = make_console(flags.get("theme") or "auto")
     animate = animate and console.is_terminal and not console.is_dumb_terminal
     plugins = installed_plugins(console)
+    setup = _setup(console, plugins, animate=animate)
+
+    async def first_setup() -> None:
+        show_heading(console, setup.palette, setup.glyphs, "WELCOME TO DALAL")
+        setup.note("Choose a model first. You can change it later with /configure.")
+        await choose_model(setup)
+
     runtime = await prepare(
         console,
         flags,
-        ask=_ask,
+        ask=setup.prompts,
         plugins=plugins,
-        configure=lambda: _configure(console, plugins),
-        animate=animate,
+        configure=first_setup,
+        background=True,
+        keys=setup.store,
     )
+    setup.layers = [
+        ("This folder's .dalal/config.yaml", runtime.project_config),
+        ("A DALAL_ environment variable", cfg.env_config(os.environ)),
+    ]
     try:
         settings = runtime.settings
-        palette = pick_palette(settings.theme, os.environ)
-        unicode = pick_glyphs(console.encoding) is UNICODE
-        show_wordmark(console, palette, unicode=unicode, animate=animate)
-        console.print(f"{__version__}  /help for commands", style="muted")
-        console.print()
         commands = builtin_commands()
         add_plugin_commands(commands, plugins)
         repl = Repl(
@@ -343,13 +405,18 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
             redact=runtime.redact,
             animate=animate,
             skills=runtime.skills,
-            mcp_statuses=runtime.mcp.statuses,
+            mcp=runtime.mcp,
+            setup=setup,
             save=runtime.save,
+            store=runtime.store,
+            undo=runtime.undo,
             session=session,
             recipes=runtime.recipes,
             plugins=plugins,
         )
         try:
+            prepare_provider(repl.provider)
+            await repl.show_home()
             repl.show_resumed()
             await repl.run()
         finally:

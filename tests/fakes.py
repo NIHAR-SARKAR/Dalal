@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
+from dalal.cli.prompts import Choice
 from dalal.core.context import Session
 from dalal.core.messages import Block, Message, TextBlock, ToolCallBlock, ToolResultBlock, Usage
 from dalal.core.ports import (
@@ -162,3 +163,67 @@ def assert_valid_history(session: Session) -> None:
         assert answered == pending
         pending = [c.id for c in message.tool_calls]
     assert pending == []
+
+
+class ScriptedPrompts:
+    """Answers questions in order: a choice's label, key or value, typed text, or an exception.
+
+    Typed text goes through the same check as in the terminal, and is asked for again if refused.
+    """
+
+    def __init__(self, *answers: Any) -> None:
+        self.answers = list(answers)
+        self.asked: list[str] = []
+        self.offered: list[list[str]] = []
+        self.refused: list[str] = []
+
+    def _next(self, title: str) -> Any:
+        self.asked.append(title)
+        answer = self.answers.pop(0)
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            raise answer
+        return answer
+
+    async def select(
+        self,
+        title: str,
+        choices: Sequence[Choice[Any]],
+        *,
+        help: str = "",
+        default: Any = None,
+        search: bool = False,
+        other: Callable[[str], Any] | None = None,
+    ) -> Any:
+        self.offered.append([c.label for c in choices])
+        answer = self._next(title)
+        if answer is None:
+            return choices[0].value if default is None else default
+        for choice in choices:
+            if answer in (choice.label, choice.key, choice.value):
+                return choice.value
+        assert other is not None, f"{title}: {answer!r} is not one of {self.offered[-1]}"
+        return other(answer)
+
+    async def select_many(
+        self, title: str, choices: Sequence[Choice[Any]], *, help: str = "", chosen: Any = ()
+    ) -> list[Any]:
+        self.offered.append([c.label for c in choices])
+        wanted = self._next(title)
+        return [c.value for c in choices if c.label in wanted]
+
+    async def text(
+        self,
+        title: str,
+        *,
+        help: str = "",
+        default: str = "",
+        placeholder: str = "",
+        hidden: bool = False,
+        check: Callable[[str], str | None] | None = None,
+    ) -> str:
+        while True:
+            answer = str(self._next(title)).strip() or default
+            problem = check(answer) if check else None
+            if problem is None:
+                return answer
+            self.refused.append(problem)

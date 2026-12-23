@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
 from typing import Protocol
 
-from dalal.core.ports import ModelInfo, Provider
+from dalal.core.messages import Message
+from dalal.core.ports import ModelInfo, Provider, ProviderEvent, ToolSpec
+from dalal.loading import finished, in_background
+
+_KINDS = ("anthropic", "openai_compat", "azure", "bedrock")
 
 
 class ModelProvider(Provider, Protocol):
@@ -17,6 +23,52 @@ class ModelProvider(Provider, Protocol):
     async def aclose(self) -> None: ...
 
 
+class _Deferred:
+    """Stands in for a provider until its library is loaded, which can take seconds."""
+
+    def __init__(self, model: str, build: Callable[[], ModelProvider]) -> None:
+        self.model = model
+        self._build = build
+        self._built: Future[ModelProvider] | None = None
+
+    def prepare(self) -> Future[ModelProvider]:
+        if self._built is None:
+            self._built = in_background(self._build)
+        return self._built
+
+    async def stream(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSpec],
+        *,
+        allow_tools: bool = True,
+    ) -> AsyncIterator[ProviderEvent]:
+        provider = await finished(self.prepare())
+        events = provider.stream(system, messages, tools, allow_tools=allow_tools)
+        try:
+            async for event in events:
+                yield event
+        finally:
+            close = getattr(events, "aclose", None)
+            if close is not None:
+                await close()
+
+    async def list_models(self) -> list[ModelInfo]:
+        return await (await finished(self.prepare())).list_models()
+
+    async def aclose(self) -> None:
+        # One that is still loading has made no connections.
+        if self._built is not None and self._built.done() and self._built.exception() is None:
+            await self._built.result().aclose()
+
+
+def prepare(provider: ModelProvider) -> None:
+    """Start loading what a provider needs, before the first message does."""
+    if isinstance(provider, _Deferred):
+        provider.prepare()
+
+
 def create_provider(
     kind: str,
     *,
@@ -27,7 +79,25 @@ def create_provider(
     api: str | None = None,
 ) -> ModelProvider:
     """`api` picks between the APIs that one server offers. None means the usual one."""
-    # Imported on demand: each SDK takes a noticeable time to load.
+    if kind not in _KINDS:
+        raise ValueError(f"unknown provider: {kind}")
+    return _Deferred(
+        model,
+        lambda: build_provider(
+            kind, model=model, api_key=api_key, base_url=base_url, max_tokens=max_tokens, api=api
+        ),
+    )
+
+
+def build_provider(
+    kind: str,
+    *,
+    model: str,
+    api_key: str | None,
+    base_url: str,
+    max_tokens: int | None,
+    api: str | None,
+) -> ModelProvider:
     if kind == "anthropic":
         from dalal.providers.anthropic import AnthropicProvider
 
@@ -46,8 +116,6 @@ def create_provider(
         from dalal.providers.azure import create_azure
 
         return create_azure(model, api_key, base_url=base_url, max_tokens=max_tokens, api=api)
-    if kind == "bedrock":
-        from dalal.providers.bedrock import BedrockProvider
+    from dalal.providers.bedrock import BedrockProvider
 
-        return BedrockProvider(model, api_key, base_url=base_url, max_tokens=max_tokens)
-    raise ValueError(f"unknown provider: {kind}")
+    return BedrockProvider(model, api_key, base_url=base_url, max_tokens=max_tokens)

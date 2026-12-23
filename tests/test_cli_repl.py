@@ -7,25 +7,40 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from prompt_toolkit.application import create_app_session
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
+from prompt_toolkit.formatted_text.utils import fragment_list_to_text
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from dalal.cli.commands import CommandRegistry
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
+from dalal.cli.commands.setup import Setup
+from dalal.cli.prompts import Cancelled
 from dalal.cli.repl import KeyWatcher, Repl, SlashCompleter
+from dalal.cli.theme import DARK, UNICODE
 from dalal.core.context import Session
-from dalal.core.messages import ToolResultBlock
+from dalal.core.messages import ToolResultBlock, Usage
 from dalal.core.permissions import Mode
 from dalal.core.ports import ModelInfo, ToolSource
-from dalal.mcp.manager import ServerStatus
+from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.recipes import RecipeFile
 from dalal.skills.loader import Skill
-from dalal.storage.config import Settings
-from dalal.storage.sessions import SessionError
-from tests.fakes import FakeProvider, FakeTools, Step, assert_valid_history, call, reply
+from dalal.storage.config import ConfigError, Settings
+from dalal.storage.sessions import SessionError, SessionStore
+from tests.fakes import (
+    FakeProvider,
+    FakeTools,
+    ScriptedPrompts,
+    Step,
+    assert_valid_history,
+    call,
+    reply,
+)
 from tests.test_cli_render import make_console
+from tests.test_storage import MemoryStore
 
 
 class ReplProvider(FakeProvider):
@@ -38,28 +53,45 @@ class ReplProvider(FakeProvider):
         self.closed += 100
 
 
+class StartedServers(McpManager):
+    def __init__(self) -> None:
+        super().__init__(Path("project"), {})
+
+    def statuses(self) -> list[ServerStatus]:
+        return [ServerStatus("good", 3), ServerStatus("bad", error="broke")]
+
+
 class Rig:
     def __init__(
         self,
         *script: Step,
-        answers: tuple[str | type[BaseException], ...] = (),
+        answers: tuple[Any, ...] = (),
+        mcp: McpManager | None = None,
         tools: ToolSource | None = None,
         folder: Path = Path("project"),
         plugins: Plugins | None = None,
         recipes: Sequence[RecipeFile] = (),
+        store: SessionStore | None = None,
+        config: Path = Path("no-such-folder/config.yaml"),
         **settings: Any,
     ) -> None:
         self.tools = FakeTools()
         self.providers: list[ReplProvider] = []
-        self.questions: list[str] = []
-        self.answers = list(answers)
+        self.prompts = ScriptedPrompts(*answers)
+        self.questions = self.prompts.asked
         self.saved: list[int] = []
         self.save_error = False
         self.script = list(script)
         commands = builtin_commands()
         add_plugin_commands(commands, plugins or Plugins())
+        console = make_console()
+        self.store = MemoryStore()
+        self.setup = Setup(
+            console, DARK, UNICODE, self.prompts, False, config, {}, self.store, self.make_client
+        )
         self.repl = Repl(
-            console=make_console(),
+            console=console,
+            setup=self.setup,
             settings=Settings(
                 provider="anthropic", model="model-a", context_window=1000, **settings
             ),
@@ -71,32 +103,36 @@ class Rig:
             redact=lambda s: s,
             animate=False,
             env={},
-            ask=self.ask,
+            prompts=self.prompts,
             make_input=None,
             skills=[Skill("deploy", "How to deploy", "Run the script", Path("s"))],
-            mcp_statuses=lambda: [ServerStatus("good", 3), ServerStatus("bad", error="broke")],
+            mcp=mcp or StartedServers(),
             save=self.save,
+            store=store,
             plugins=plugins,
             recipes=recipes,
         )
 
+    def make_client(self, kind: str, **options: Any) -> ReplProvider:
+        return self.make_provider(Settings(provider=kind, model=options["model"]))
+
     def make_provider(self, settings: Settings) -> ReplProvider:
+        if settings.model == "no-key":
+            raise ConfigError("No API key found.")
         provider = ReplProvider(self.script)
         provider.model = settings.model or ""
         self.providers.append(provider)
         return provider
 
-    def save(self, session: Session, model: str) -> None:
+    def save(self, session: Session, provider: str, model: str) -> None:
         self.saved.append(len(session.messages))
         if self.save_error:
             raise SessionError("disk full")
 
-    async def ask(self, question: str) -> str:
-        self.questions.append(question)
-        answer = self.answers.pop(0)
-        if isinstance(answer, str):
-            return answer
-        raise answer
+    def printed(self) -> str:
+        file = self.repl.console.file
+        assert isinstance(file, io.StringIO)
+        return file.getvalue()
 
     async def send(self, *lines: str) -> str:
         file = self.repl.console.file
@@ -115,7 +151,7 @@ async def test_message_and_status() -> None:
     assert "2% of 1000" in status and "model-a" in status
 
 
-@pytest.mark.parametrize(("answer", "ran", "asked"), [("y", 2, 2), ("no", 0, 2), ("Always", 2, 1)])
+@pytest.mark.parametrize(("answer", "ran", "asked"), [("y", 2, 2), ("No", 0, 2), ("Always", 2, 1)])
 async def test_approval_answers(answer: str, ran: int, asked: int) -> None:
     rig = Rig(
         reply("", call("write", "1"), call("write", "2")), reply("ok"), answers=(answer, answer)
@@ -124,41 +160,43 @@ async def test_approval_answers(answer: str, ran: int, asked: int) -> None:
     assert (len(rig.tools.calls), len(rig.questions)) == (ran, asked)
 
 
-async def test_unclear_answers_are_asked_again() -> None:
-    rig = Rig(reply("", call("write")), reply("ok"), answers=("", "yep", "y"))
-    await rig.send("go")
-    assert len(rig.questions) == 3 and len(rig.tools.calls) == 1
-
-
 async def test_always_is_not_offered_outside_the_folder() -> None:
-    rig = Rig(reply("", call("read")), reply("ok"), answers=("a", "n"))
+    rig = Rig(reply("", call("read")), reply("ok"), answers=("y", "n"))
     rig.tools.outside = frozenset({Path("/etc/passwd")})
     await rig.send("go")
-    assert "lways" not in rig.questions[0]
-    assert len(rig.questions) == 2 and rig.tools.calls == []
+    assert rig.prompts.offered[0] == ["Yes", "No"]
+    assert len(rig.questions) == 1 and len(rig.tools.calls) == 1
 
 
-@pytest.mark.parametrize("stop", [KeyboardInterrupt, EOFError])
-async def test_interrupting_an_approval_cancels_the_turn(stop: type[BaseException]) -> None:
-    rig = Rig(reply("", call("write")), answers=(stop,))
+async def test_a_stray_enter_allows_nothing() -> None:
+    rig = Rig(reply("", call("write")), reply("ok"), answers=(None,))
+    await rig.send("go")
+    assert rig.tools.calls == []
+
+
+async def test_leaving_an_approval_cancels_the_turn() -> None:
+    rig = Rig(reply("", call("write")), answers=(Cancelled,))
     assert "Cancelled." in await rig.send("go")
     assert rig.tools.calls == []
 
 
 async def test_mode_command() -> None:
-    rig = Rig()
-    assert "* smart" in await rig.send("/mode")
-    assert "* auto" in await rig.send("/mode auto")
+    rig = Rig(answers=("approve", "This chat only", Cancelled))
+    assert "asks before every tool" in await rig.send("/mode")
+    assert await rig.send("/mode") == ""  # Esc changes nothing
+    assert str(rig.repl.agent.policy.mode) == "approve"
+    assert "auto: runs everything" in await rig.send("/mode auto")
     assert rig.repl.agent.policy.mode is Mode.AUTO
     assert "Unknown mode" in await rig.send("/mode nope")
     assert rig.repl.agent.policy.mode is Mode.AUTO
 
 
 async def test_model_command_switches_and_keeps_history() -> None:
-    rig = Rig(reply("one"), reply("two"), max_tokens=80)
+    rig = Rig(reply("one"), reply("two"), answers=("model-b", "This chat only"), max_tokens=80)
     await rig.send("hi")
-    assert "model-b" in await rig.send("/model")
-    await rig.send("/model model-b", "again")
+    assert "Model: model-b" in await rig.send("/model")
+    assert rig.prompts.offered[0] == ["model-a", "model-b"]
+    await rig.send("again")
     assert rig.repl.provider is rig.providers[1] and rig.providers[0].closed >= 100
     assert rig.repl.settings.context_window == 2000 and rig.repl.settings.max_tokens == 50
     assert len(rig.providers[1].requests[0]) == 3
@@ -177,7 +215,8 @@ async def test_clear_forgets_history_and_approvals() -> None:
 
 
 async def test_other_commands() -> None:
-    rig = Rig()
+    rig = Rig(answers=("dark", "This chat only"))
+    assert "Theme: dark" in await rig.send("/theme")
     assert "/theme" in await rig.send("/help")
     assert "[write]" in await rig.send("/tools")
     assert "light" in await rig.send("/theme light")
@@ -189,9 +228,9 @@ async def test_other_commands() -> None:
 
 
 async def test_mcp_and_skills_commands() -> None:
-    rig = Rig(reply("ok"), reply("ok"))
-    servers = await rig.send("/mcp")
-    assert "3 tools" in servers and "broke" in servers
+    rig = Rig(reply("ok"), reply("ok"), answers=("bad", "Back", "Done"))
+    assert "bad: broke" in await rig.send("/mcp")
+    assert rig.prompts.offered[0] == ["good", "bad", "Add an MCP server", "Done"]
     assert "How to deploy" in await rig.send("/skills")
     assert "No skill" in await rig.send("/skills nope")
     await rig.send("/skills deploy", "/skills deploy", "ship it", "next")
@@ -285,3 +324,46 @@ async def test_fixes_a_failing_test_in_a_sample_project(tmp_path: Path) -> None:
     # Approved once for the command and once for the edit; the re-run was remembered.
     assert len(rig.questions) == 2
     assert "+    return a + b" in text and "✗ shell" in text and "✓ shell" in text
+
+
+class SlowServers(StartedServers):
+    left = 2
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.up = asyncio.Event()
+
+    async def wait(self) -> None:
+        await self.up.wait()
+        self.left = 0
+
+    @property
+    def starting(self) -> int:
+        return self.left
+
+
+async def test_servers_start_while_the_prompt_is_open() -> None:
+    servers = SlowServers()
+    rig = Rig(reply("hello"), mcp=servers)
+    assert ("loaded", "1 skill, starting 2 MCP servers") in rig.repl.facts()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        chat = asyncio.create_task(rig.repl.run())
+        await asyncio.sleep(0.3)
+        assert "starting 2 MCP" in fragment_list_to_text(rig.repl._status_bar())
+        assert "good ready" not in rig.printed()
+        servers.up.set()
+        await asyncio.sleep(0.5)
+        assert "✓ good ready, 3 tools" in rig.printed()
+        assert "✗ bad is not available: broke" in rig.printed()
+        assert "starting" not in fragment_list_to_text(rig.repl._status_bar())
+        pipe.send_text("hi\r/exit\r")
+        await asyncio.wait_for(chat, 5)
+    assert ("loaded", "1 skill, 1 MCP server") in rig.repl.facts()  # the broken one is not counted
+    assert rig.printed().count("good ready") == 1 and "hello" in rig.printed()
+
+
+def test_status_bar_meter() -> None:
+    rig = Rig()
+    for tokens, style in ((100, "mode"), (650, "auto"), (900, "full")):
+        rig.repl.session.last_usage = Usage(input_tokens=tokens)
+        assert f"class:bottom-toolbar.{style}" in [f[0] for f in rig.repl._status_bar()[:2]]

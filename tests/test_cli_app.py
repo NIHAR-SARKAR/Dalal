@@ -18,6 +18,7 @@ from dalal.cli import startup
 from dalal.core.context import Session
 from dalal.core.messages import Message
 from dalal.core.ports import ToolSource
+from dalal.mcp.lookup import CALL, LOOK_UP
 from dalal.plugins.loader import Plugins, PluginStatus
 from dalal.skills.loader import Skill
 from dalal.skills.tool import SkillTools
@@ -26,7 +27,7 @@ from dalal.storage.config import StdioServer
 from dalal.storage.project import read_project
 from dalal.storage.sessions import SessionInfo
 from dalal.tools import TOOL_NAMES, builtin_tools
-from tests.fakes import Step, call, reply
+from tests.fakes import ScriptedPrompts, Step, call, reply
 from tests.test_cli_render import make_console
 from tests.test_cli_repl import ReplProvider
 from tests.test_project_skills import skill_md, write
@@ -67,17 +68,6 @@ def dalal(*args: str, stdin: str | None = None) -> Result:
     return CliRunner().invoke(app_module.app, list(args), input=stdin)
 
 
-def answers(*lines: str) -> tuple[startup.AskLine, list[str]]:
-    questions: list[str] = []
-    left = list(lines)
-
-    async def ask(question: str) -> str:
-        questions.append(question)
-        return left.pop(0)
-
-    return ask, questions
-
-
 def printed(console: Any) -> str:
     assert isinstance(console.file, io.StringIO)
     return console.file.getvalue()
@@ -111,24 +101,24 @@ def test_errors_are_short_and_exit_2(home: Path) -> None:
 # --- trust ---
 
 
-@pytest.mark.parametrize(("reply_with", "used"), [("y", True), ("", False), ("n", False)])
-async def test_project_files_need_consent(home: Path, reply_with: str, used: bool) -> None:
+@pytest.mark.parametrize(("reply_with", "used"), [("y", True), (None, False), ("n", False)])
+async def test_project_files_need_consent(home: Path, reply_with: str | None, used: bool) -> None:
     write(home / "AGENTS.md", "their rules")
     for asked in (1, 0 if used else 1):
-        ask, questions = answers(reply_with)
+        ask = ScriptedPrompts(reply_with)
         project = await startup.accept_project(make_console(), home, ask)
-        assert bool(project) is used and len(questions) == asked
+        assert bool(project) is used and len(ask.asked) == asked
     write(home / "AGENTS.md", "changed rules")
-    ask, questions = answers("n")
+    ask = ScriptedPrompts("n")
     assert not await startup.accept_project(make_console(), home, ask)
-    assert len(questions) == 1
+    assert len(ask.asked) == 1
 
 
 async def test_consent_can_be_given_after_reading(home: Path) -> None:
     write(home / cfg.PROJECT_CONFIG, "max_turns: 7")
     write(home / "AGENTS.md", "their \x1b[8mrules")
     console = make_console()
-    ask, _ = answers("view", "maybe", "yes")
+    ask = ScriptedPrompts("view", "yes")
     assert await startup.accept_project(console, home, ask)
     before_view, after_view = printed(console).split("Accept them only")
     assert "max_turns: 7" in before_view and "rules" not in before_view
@@ -152,13 +142,13 @@ async def test_project_servers_need_their_own_approval(home: Path) -> None:
     )
     settings = settings_with(mine=server, theirs=server)
     console = make_console()
-    ask, questions = answers("n")
+    ask = ScriptedPrompts("n")
     accepted = await startup.accept_servers(console, home, settings, {"theirs"}, ask)
-    assert list(accepted) == ["mine"] and len(questions) == 1
+    assert list(accepted) == ["mine"] and len(ask.asked) == 1
     assert "npx -y thing" in printed(console) and "K=${KEY}" in printed(console)
 
     assert "theirs" not in await startup.accept_servers(console, home, settings, {"theirs"}, None)
-    ask, _ = answers("y")
+    ask = ScriptedPrompts("y")
     accepted = await startup.accept_servers(console, home, settings, {"theirs"}, ask)
     assert accepted["mine"].trusted and not accepted["theirs"].trusted
     # Remembered, also for headless runs, until the definition changes.
@@ -256,7 +246,7 @@ def test_plugins_in_commands(
 
 async def test_reserved_names_match_the_real_ones(home: Path) -> None:
     sources: list[ToolSource] = [builtin_tools(home), SkillTools([Skill("s", "d", "b", home)])]
-    assert {t.name for s in sources for t in await s.list_tools()} == TOOL_NAMES
+    assert {t.name for s in sources for t in await s.list_tools()} | {LOOK_UP, CALL} == TOOL_NAMES
 
 
 def test_run_with_a_custom_skill_and_an_mcp_server(
@@ -283,6 +273,7 @@ def test_run_with_a_custom_skill_and_an_mcp_server(
 
 def test_mcp_commands(home: Path) -> None:
     assert dalal("mcp", "add", "x").exit_code == 2
+    assert "Give a name" in dalal("mcp", "add").output  # asks questions only in a terminal
     assert dalal("mcp", "add", "x", "--url", "https://a", "--", "cmd").exit_code == 2
     assert dalal("mcp", "add", "bad__name", "--", "cmd").exit_code == 2
     stored = dalal("mcp", "add", "web", "--url", "https://a/mcp", "--header", "Auth=Bearer abc")

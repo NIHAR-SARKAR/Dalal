@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from dalal.cli.prompts import Cancelled
 from dalal.recipes import (
     Parameter,
     RecipeError,
@@ -110,12 +111,12 @@ async def test_chat_command_asks_for_what_is_missing() -> None:
     rig = Rig(reply("ok"), recipes=[recipe()], answers=("", "my file.py"))
     assert "Review one file" in await rig.send("/recipe")
     await rig.send("/recipe review depth=full")
-    assert rig.questions == ["File to review: "] * 2
+    assert rig.questions == ["File to review"] * 2 and rig.prompts.refused == ["Enter a value."]
     assert "full review of my file.py" in rig.providers[0].requests[0][0].text
 
 
 async def test_chat_command_values() -> None:
-    rig = Rig(reply("ok"), recipes=[recipe()], answers=(KeyboardInterrupt,))
+    rig = Rig(reply("ok"), recipes=[recipe()], answers=(Cancelled,))
     await rig.send(r'/recipe review file="C:\my dir\a.py"')
     assert r"C:\my dir\a.py" in rig.providers[0].requests[0][0].text
     for line, message in (

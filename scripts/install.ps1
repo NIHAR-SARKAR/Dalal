@@ -26,8 +26,15 @@ function Install-Dalal {
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         Write-Host "Downloading $name"
-        Invoke-WebRequest -UseBasicParsing "$url/$name" -OutFile (Join-Path $work $name)
-        Invoke-WebRequest -UseBasicParsing "$url/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+        foreach ($file in $name, 'SHA256SUMS') {
+            try {
+                Invoke-WebRequest -UseBasicParsing "$url/$file" -OutFile (Join-Path $work $file)
+            } catch {
+                # The error itself can hold a whole web page, or hide that the file is missing.
+                throw "install: could not download $url/$file. " +
+                    'Check your network, and that the release lists this file.'
+            }
+        }
 
         $expected = Get-Content (Join-Path $work 'SHA256SUMS') | ForEach-Object {
             $hash, $file = $_ -split '\s+\*?', 2

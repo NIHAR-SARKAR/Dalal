@@ -5,21 +5,24 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.live import Live
-from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.segment import Segment
 from rich.text import Text
 
-from dalal.cli.animations import working_line
+from dalal.cli.animations import REDRAWS_PER_SECOND, working_line
 from dalal.cli.theme import Glyphs, Palette
 from dalal.core import events as ev
+from dalal.core.messages import Usage
 from dalal.core.ports import Preview, ToolRequest
+from dalal.mcp.lookup import CALL, LOOK_UP, unwrap
 
-REDRAWS_PER_SECOND = 12
+if TYPE_CHECKING:
+    from rich.markdown import Markdown
+
 _ERROR_LINES = 6
 
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
@@ -78,11 +81,36 @@ class _LastLines:
 
 def describe_call(name: str, args: dict[str, Any]) -> str:
     """A short label such as `read_file src/app.py`."""
+    if name == CALL:
+        name, inner = unwrap(args)
+        args = inner or {}
+    elif name == LOOK_UP:
+        names = args.get("names")
+        return safe_text(f"look up {', '.join(map(str, names)) if isinstance(names, list) else ''}")
     for key in ("command", "path", "pattern"):
         if isinstance(value := args.get(key), str):
             first, *more = safe_text(value).strip().split("\n")
             return f"{safe_text(name)} {first}{' ...' if more else ''}"
     return safe_text(name)
+
+
+def describe_usage(used: Usage) -> str:
+    """Tokens of one turn. Empty if the server does not count them."""
+    if not used.context_tokens:
+        return ""
+    text = f"{short_number(used.sent_tokens)} tokens in"
+    if used.cache_read_tokens:
+        text += f" ({short_number(used.cache_read_tokens)} from cache)"
+    return f"{text}, {short_number(used.output_tokens)} out"
+
+
+def short_number(count: int) -> str:
+    """950, 1.2k, 48k, 1.3M."""
+    for size, unit in ((1_000_000, "M"), (1_000, "k")):
+        if count >= size:
+            value = count / size
+            return f"{value:.1f}{unit}" if value < 10 else f"{value:.0f}{unit}"
+    return str(count)
 
 
 def render_preview(preview: Preview) -> RenderableType:
@@ -127,12 +155,18 @@ class TurnRenderer:
         *,
         animate: bool,
         clock: Callable[[], float] = time.monotonic,
+        used: Usage | None = None,
+        waiting: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._console = console
         self._palette = palette
         self._glyphs = glyphs
         self._animate = animate
         self._clock = clock
+        self._used_before = used or Usage()
+        self._used = self._used_before
+        self._waiting = waiting
+        """Names what holds up the whole turn, if anything does."""
         self._text = ""
         self._label: str | None = None
         self._labels: dict[str, str] = {}
@@ -182,6 +216,8 @@ class TurnRenderer:
             case ev.Compacted():
                 self._flush()
                 self._console.print(Text("Earlier conversation summarised.", "muted"))
+            case ev.UsageUpdated():
+                self._used = event.total
             case ev.Error():
                 self._flush()
                 self._console.print(Text(safe_text(event.message), "error"))
@@ -189,17 +225,27 @@ class TurnRenderer:
                 self._flush()
                 if event.reason is ev.FinishReason.CANCELLED:
                     self._console.print(Text("Cancelled.", "warning"))
+                if used := describe_usage(self._used.since(self._used_before)):
+                    self._console.print(Text(f"  {used}", "muted"))
             case _:
                 pass
 
     def _view(self) -> RenderableType:
-        line = working_line(self._glyphs, self._clock() - self._since, self._label)
+        line = working_line(
+            self._palette,
+            self._glyphs,
+            self._clock() - self._since,
+            self._waiting() or self._label,
+            hint="Esc to cancel",
+        )
         if not self._text.strip():
             return line
         height = max(3, self._console.height - 4)
         return Group(_LastLines(self._markdown(self._text), height), line)
 
     def _markdown(self, text: str) -> Markdown:
+        from rich.markdown import Markdown  # loads slowly
+
         # hyperlinks=False prints addresses in full instead of hiding them behind text.
         return Markdown(text, code_theme=self._palette.code_theme, hyperlinks=False)
 

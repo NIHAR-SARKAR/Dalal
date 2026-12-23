@@ -18,9 +18,10 @@ src/dalal/
   mcp/        manager.py adapter.py
   skills/     loader.py tool.py
   plugins/    api.py loader.py tools.py
-  recipes.py
+  recipes.py loading.py
   storage/    config.py project.py secrets.py sessions.py
-  cli/        app.py startup.py headless.py repl.py render.py theme.py animations.py commands/
+  cli/        app.py startup.py headless.py repl.py home.py prompts.py mentions.py render.py
+              theme.py animations.py commands/
 tests/
 scripts/      install.sh install.ps1 build_binary.py build_manifests.py
 examples/     dalal-hello/ (a plugin package)
@@ -104,6 +105,8 @@ declares itself read-only. Non-interactive runs deny anything that needs approva
 ## Config
 `base_url`, `api`, `api_key_env`, `max_tokens` and `context_window` are optional and describe the
 chosen provider: a layer that picks another provider drops them. There is no default model.
+`profiles` holds saved models by name, each with the settings that describe a provider. They are read
+only from the user's own config. Choosing a model saves one; switching copies it over those settings.
 Environment settings are named `DALAL_MODEL`, `DALAL_MODE` and so on.
 
 `config.yaml` in the platformdirs user config folder (called `<config>` below).
@@ -133,7 +136,15 @@ official servers (for Azure and AWS, their host names over https), so a changed 
 ## MCP
 stdio and Streamable HTTP, env expansion, per-server timeout, tool names `server__tool`.
 A server that fails to start only warns.
-Servers start in parallel before the first message, and their tool list is fixed for the chat.
+Servers start in parallel, in the background: the prompt is usable at once, and the first message
+waits for them. Their tool list is then fixed for the chat, unless the user changes it with `/mcp`
+or `/configure`: then opaque blocks are dropped, which the question says, and only that server
+starts or stops. A server that is started again is asked about again ("always" is forgotten).
+Tool descriptions go with every request, so schemas are shortened (`core/schema.py`), and a server
+whose descriptions are long is not described at all: the model gets two tools instead (`mcp/lookup.py`).
+`mcp_tools` lists the names and returns details when asked, and `mcp_call` runs a tool. Checks,
+approvals and labels are those of the real tool. `tool_details` of a server is `auto` (over 2,000
+characters), `always` or `on_demand`, and `/mcp` changes it.
 They receive only basic environment variables plus their `env`. `trusted: true` lets tools
 that a server marks read-only run without asking. Names use up to 31 letters, digits, dashes
 and single underscores.
@@ -149,10 +160,34 @@ body. `/skills <name>` sends one along with the next message.
 The closer file wins. The project root is the nearest folder with `.git`. Links that lead
 outside the project are ignored.
 
+## Mentioned files
+`@path` in a typed message adds the text of that file, with keys redacted: up to 50,000 characters
+for one and 100,000 for all. Only files inside the working folder, after links are followed. Text
+from recipes and plugins cannot do this. Words that name no file are left alone. While typing, a
+list offers matching files, without folders such as `.git` and `node_modules`.
+
+## Undo
+`/undo` puts back the files that the last turn changed with `write_file` and `edit_file`, byte for
+byte, and removes files and folders it made (`tools/undo.py`). It lists them and asks first, and asks
+again about a file that changed since. Kept in memory, up to 100 MB, until Dalal closes. It names
+other tools the turn used, because what they changed is not undone. History never changes, so the
+model is told in a note with the next message.
+
+## Doctor
+`/doctor` and `dalal doctor` check the installation, saved chats, model, key, server, model list and
+MCP servers, and give a fix for each problem. A test message is sent only after a yes, and never
+without a terminal. Exit code 1 if something that is needed fails. It starts no unapproved server.
+
+## Starting quickly
+The model and MCP libraries take seconds to load, so `loading.py` imports them in the background, one
+at a time, and only when they are needed. Nothing imports them, `keyring` or `rich.markdown` at the
+top of a module that `dalal.cli.app` loads (`tests/test_loading.py`).
+
 ## Sessions
 One SQLite file in the platformdirs user data folder, saved after every turn, keys redacted.
-Resuming works from the chat's own folder. If the system prompt or tools have changed since,
-opaque blocks are dropped and the text is kept.
+Resuming works from the chat's own folder, with `dalal session resume` or `/resume` in a chat. If the
+system prompt, the tools or the server have changed since, opaque blocks are dropped and the text is
+kept. "Always" answers belong to the chat they were given in.
 
 ## Headless run
 `dalal run` never asks: what needs approval is refused, and untrusted project files and
@@ -187,8 +222,20 @@ from a release's checksums. The release workflow attaches them. The license is M
 ## Commands
 Shell: `dalal`, `dalal session [list|resume|export]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
 `dalal configure`, `dalal mcp [add|list|remove]`, `dalal skills list`,
-`dalal recipe [list|show]`, `dalal plugins list`, `dalal info`.
-Chat: /help /model /mode /tools /mcp /skills /recipe /compact /status /clear /theme /exit.
+`dalal recipe [list|show]`, `dalal plugins list`, `dalal info`, `dalal doctor`.
+`dalal configure` is a menu: model and provider, add, switch or remove MCP servers, chat settings.
+It offers services by name (`cli/commands/services.py`); most are `openai_compat` with a known
+address. It can send a test message with a tool, and starts a new MCP server once before saving it.
+For MCP servers it stores the names of variables, never their values. `dalal mcp add` without
+arguments asks the same questions. The first `dalal` goes straight to choosing a model.
+Chat: /help /configure /profile /model /mode /tools /mcp /skills /recipe /resume /undo /compact /status /doctor
+/clear /cls /theme /exit.
+`/configure` is the same menu inside a chat (`Setup.chat`), and changes apply to it at once. The user
+says whether each is for this chat only or also for new ones, and is told if the project's settings or
+the environment win over it. A command with a value, such as `/mode auto`, is for this chat only.
+On a change of server or key, opaque blocks are dropped and the text is kept. `/mcp` shows, adds,
+restarts and switches servers; a project's own are changed for the chat only. `/cls` clears the
+screen and scrollback and shows the home screen again, and `/clear` starts a new conversation.
 
 ## Console design
 Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
@@ -200,12 +247,18 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 | warning | #D9A441 | #8A6100 |
 | error | #E0605A | #B3261E |
 
-- "DALAL" wordmark reveals with a green gradient, under 0.6 s
-- Braille spinner, rotating verb, elapsed seconds, "Esc to cancel"
+- Home screen: a small robot and the "DALAL" wordmark in a green gradient, then model, folder,
+  chat, mode and what is loaded. The letters flip into place in 0.9 s, and the robot blinks
+- While working: one plain line with a small spinning circle, what is running or "Thinking", seconds, "Esc to cancel"
+- Questions are lists to move through with the arrow keys, or lines to type (`cli/prompts.py`).
+  Long lists can be searched. A question that is answered shrinks to one line. Esc cancels
+- Effects are pure functions of the time (`cli/animations.py`), so they never add delay
 - Live Markdown, about 12 redraws a second at most
 - One line per tool: spinner, then tick or cross with duration
-- Approval panel with the exact command or diff: yes, no, always this session
-- Status bar: model, mode, context %, folder
+- After a turn, its tokens in and out, without prices because these differ by contract
+- Approval panel with the exact command or diff: yes, no, always this session. It starts on no,
+  so a stray Enter allows nothing
+- Status bar: context gauge (amber from 60%, red from 80%), model, mode, folder, servers starting
 - `--no-anim`, `NO_COLOR`, no animation when piped, ASCII fallback
 
 ## Security

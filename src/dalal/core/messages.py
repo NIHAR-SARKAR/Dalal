@@ -87,6 +87,15 @@ class Usage(_Frozen):
             + self.cache_write_tokens
         )
 
+    @property
+    def sent_tokens(self) -> int:
+        """Everything the model read, also what came from the cache."""
+        return self.context_tokens - self.output_tokens
+
+    def since(self, earlier: Usage) -> Usage:
+        """What was used after an earlier total."""
+        return Usage(**{k: v - getattr(earlier, k) for k, v in self.model_dump().items()})
+
     def __add__(self, other: Usage) -> Usage:
         return Usage(
             input_tokens=self.input_tokens + other.input_tokens,

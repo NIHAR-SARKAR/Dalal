@@ -23,7 +23,7 @@ from dalal.core.messages import (
     Usage,
 )
 from dalal.core.ports import ModelInfo, Provider, ProviderError, StopReason
-from dalal.providers import create_provider
+from dalal.providers import build_provider
 from dalal.providers.anthropic import AnthropicProvider
 from dalal.providers.azure import AzureProvider, endpoint
 from dalal.providers.bedrock import BedrockProvider, read_events, to_converse
@@ -203,8 +203,13 @@ async def test_azure_picks_the_api() -> None:
         "messages": AnthropicProvider,
     }
     for api, kind in kinds.items():
-        provider = create_provider(
-            "azure", model="d", api_key="k", base_url="https://r.services.ai.azure.com", api=api
+        provider = build_provider(
+            "azure",
+            model="d",
+            api_key="k",
+            base_url="https://r.services.ai.azure.com",
+            api=api,
+            max_tokens=None,
         )
         assert isinstance(provider, AzureProvider) and isinstance(provider._inner, kind)
         assert provider.model == "d"
@@ -220,8 +225,8 @@ async def test_official_openai_uses_responses_and_others_chat() -> None:
         ("http://localhost:1/v1", None, OpenAICompatProvider),
         ("http://localhost:1/v1", "responses", OpenAIResponsesProvider),
     ):
-        provider = create_provider(
-            "openai_compat", model="m", api_key="k", base_url=address, api=api
+        provider = build_provider(
+            "openai_compat", model="m", api_key="k", base_url=address, api=api, max_tokens=None
         )
         assert isinstance(provider, kind)
         await provider.aclose()

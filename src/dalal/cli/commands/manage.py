@@ -59,7 +59,7 @@ def parse_pairs(values: list[str], option: str) -> dict[str, str]:
 
 @mcp_app.command("add")
 def mcp_add(
-    name: str,
+    name: Annotated[str | None, typer.Argument(help="Leave everything out to be asked.")] = None,
     command: Annotated[
         list[str] | None, typer.Argument(help="After --, the command and its arguments.")
     ] = None,
@@ -72,6 +72,11 @@ def mcp_add(
     ] = False,
 ) -> None:
     """Add a server: `dalal mcp add NAME -- COMMAND ARGS` or `--url ADDRESS`."""
+    if name is None:
+        from dalal.cli.app import add_server_by_questions
+
+        add_server_by_questions()
+        return
     if bool(command) == bool(url):
         raise fail("Give either a command after -- or --url.")
     server: dict[str, Any]

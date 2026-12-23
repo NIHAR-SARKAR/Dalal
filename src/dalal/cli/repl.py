@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import time
 from collections.abc import (
     AsyncGenerator,
-    Awaitable,
     Callable,
     Iterable,
     Iterator,
@@ -15,48 +15,72 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.application import run_in_terminal
+from prompt_toolkit.application.current import get_app, set_app
+from prompt_toolkit.completion import (
+    CompleteEvent,
+    Completer,
+    Completion,
+    ThreadedCompleter,
+    merge_completers,
+)
 from prompt_toolkit.document import Document
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.input import Input, create_input
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.output import ColorDepth
+from prompt_toolkit.shortcuts import clear
 from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
+from rich.text import Text
 
+from dalal.cli.animations import busy, meter, spin
 from dalal.cli.commands import CommandRegistry
+from dalal.cli.commands.services import service_name
+from dalal.cli.commands.setup import Setup
+from dalal.cli.home import show_home
+from dalal.cli.mentions import (
+    NOTE,
+    FileList,
+    MentionCompleter,
+    attach,
+    is_typing_mention,
+    typed_part,
+)
+from dalal.cli.prompts import Cancelled, Choice, Prompts, TerminalPrompts
 from dalal.cli.render import TurnRenderer, approval_panel, safe_text
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
 from dalal.core.agent import Agent
 from dalal.core.context import Session
-from dalal.core.events import AgentEvent
-from dalal.core.permissions import Mode, PermissionPolicy
+from dalal.core.events import AgentEvent, ToolRequested, ToolStarted
+from dalal.core.permissions import MODE_HELP, Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
-from dalal.mcp.manager import ServerStatus
+from dalal.mcp.lookup import CALL, unwrap
+from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.providers import ModelProvider
 from dalal.recipes import RecipeFile
 from dalal.skills.loader import Skill
 from dalal.skills.tool import skill_text
-from dalal.storage.config import Settings
-from dalal.storage.sessions import SessionError
+from dalal.storage.config import ConfigError, ServerConfig, Settings, change
+from dalal.storage.secrets import SecretStoreError, server_account
+from dalal.storage.sessions import SessionError, SessionInfo, SessionStore
+from dalal.tools import UNDOABLE
+from dalal.tools.undo import UndoLog
 
 ProviderFactory = Callable[[Settings], ModelProvider]
-Ask = Callable[[str], Awaitable[str]]
 
-_ANSWERS = {
-    "y": Decision.YES,
-    "yes": Decision.YES,
-    "n": Decision.NO,
-    "no": Decision.NO,
-    "a": Decision.ALWAYS_SESSION,
-    "always": Decision.ALWAYS_SESSION,
-}
 _ESCAPE_DELAY = 0.05
+_METER_WARNS = 60  # percent of the context window
+_METER_ALARMS = 80
+_ASKED_CHARS = 300
 
 
 class KeyWatcher:
@@ -111,29 +135,28 @@ class KeyWatcher:
 class ConsoleApprover:
     """Shows the exact action and asks yes, no or always."""
 
-    def __init__(self, repl: Repl, ask: Ask) -> None:
+    def __init__(self, repl: Repl) -> None:
         self._repl = repl
-        self._ask = ask
 
     async def approve(self, request: ToolRequest) -> Decision:
         with self._repl.terminal_released():
             self._repl.console.print(approval_panel(request))
-            choices = "[y]es  [n]o"
+            choices = [
+                Choice(Decision.YES, "Yes", "just this once", key="y"),
+                Choice(Decision.NO, "No", "the model is told, and goes on", key="n"),
+            ]
             if request.can_remember:
                 exact = request.check.session_key.startswith("shell:")
                 scope = "this exact command" if exact else safe_text(request.name)
-                choices += f"  [a]lways allow {scope} this session"
-            while True:
-                try:
-                    answer = (await self._ask(f"{choices}: ")).strip().lower()
-                except (KeyboardInterrupt, EOFError):
-                    self._repl.agent.cancel()
-                    return Decision.NO
-                decision = _ANSWERS.get(answer)
-                if decision is Decision.ALWAYS_SESSION and not request.can_remember:
-                    decision = None
-                if decision is not None:
-                    return decision
+                choices.append(
+                    Choice(Decision.ALWAYS_SESSION, "Always", f"{scope}, this session", key="a")
+                )
+            try:
+                # Starts on No, so that a stray Enter allows nothing.
+                return await self._repl.prompts.select("Allow this?", choices, default=Decision.NO)
+            except Cancelled:
+                self._repl.agent.cancel()
+                return Decision.NO
 
 
 class SlashCompleter(Completer):
@@ -167,12 +190,15 @@ class Repl:
         redact: Callable[[str], str],
         animate: bool,
         env: Mapping[str, str] = os.environ,
-        ask: Ask | None = None,
+        prompts: Prompts | None = None,
         make_input: Callable[[], Input] | None = create_input,
         skills: Sequence[Skill] = (),
-        mcp_statuses: Callable[[], list[ServerStatus]] = list,
-        save: Callable[[Session, str], None] = lambda session, model: None,
+        mcp: McpManager | None = None,
+        setup: Setup | None = None,
+        save: Callable[[Session, str, str], None] = lambda session, provider, model: None,
         session: Session | None = None,
+        store: SessionStore | None = None,
+        undo: UndoLog | None = None,
         recipes: Sequence[RecipeFile] = (),
         plugins: Plugins | None = None,
     ) -> None:
@@ -184,24 +210,32 @@ class Repl:
         self.skills = {skill.name: skill for skill in skills}
         self.recipes = recipes
         self.plugins = plugins or Plugins()
-        self.mcp_statuses = mcp_statuses
-        self.ask_line: Ask = ask or self._ask
+        self.mcp = mcp or McpManager(folder, env)
         self.session = session or Session()
         self.leaving = False
+        self._setup = setup
         self._save = save
+        self._store = store
+        self.undo = undo or UndoLog()
+        self._remarks: list[str] = []
+        """Things the model has to know, sent along with the next message."""
         self._save_failed = False
         self._loaded_skills: list[Skill] = []
         self._make_provider = make_provider
+        self._redact = redact
         self._animate = animate
         self._env = env
         self.palette: Palette = pick_palette(settings.theme, env)
         self.glyphs: Glyphs = pick_glyphs(console.encoding)
         console.push_theme(self.palette.rich())
+        self.prompts: Prompts = prompts or TerminalPrompts(
+            console, lambda: self.palette, self.glyphs, animate=animate, env=env
+        )
         self.provider = make_provider(settings)
         self.agent = Agent(
             self.provider,
             tools,
-            ConsoleApprover(self, self.ask_line),
+            ConsoleApprover(self),
             PermissionPolicy(settings.mode),
             system=system,
             max_turns=settings.max_turns,
@@ -209,28 +243,82 @@ class Repl:
             redact=redact,
         )
         self._renderer: TurnRenderer | None = None
+        self._prompt: PromptSession[str] | None = None
+        self._news: list[Text] = []
+        """Lines about servers, kept until nothing else is using the terminal."""
         self._keys = KeyWatcher(self.agent.cancel, make_input) if make_input else None
 
     # --- running ---
 
     async def run(self) -> None:
-        prompt = self._prompt_session()
-        while not self.leaving:
-            try:
-                text = await prompt.prompt_async()
-            except KeyboardInterrupt:
-                continue
-            except EOFError:
-                break
-            await self.submit(text)
+        self._prompt = self._prompt_session()
+        watcher = asyncio.create_task(self._watch_servers())
+        try:
+            while not self.leaving:
+                self._tell_news()
+                try:
+                    text = await self._prompt.prompt_async()
+                except KeyboardInterrupt:
+                    continue
+                except EOFError:
+                    break
+                await self.submit(text)
+        finally:
+            watcher.cancel()
+
+    async def _watch_servers(self) -> None:
+        """Keep the status bar moving while servers start, then say how it went."""
+        if not self.mcp.starting:
+            return
+        assert self._prompt is not None
+        app = self._prompt.app
+        waiting = asyncio.create_task(self.mcp.wait())
+        try:
+            while not waiting.done():
+                app.invalidate()
+                await asyncio.wait({waiting}, timeout=0.1)
+        finally:
+            waiting.cancel()
+        statuses = self.mcp.statuses()
+        good = [s for s in statuses if s.error is None]
+        if good:
+            tools = sum(s.tools for s in good)
+            line = Text(f"  {self.glyphs.tick} ", "primary")
+            line.append(
+                f"{', '.join(s.name for s in good)} ready, {tools} tool{'' if tools == 1 else 's'}",
+                "muted",
+            )
+            self._news.append(line)
+        for status in statuses:
+            if status.error is not None:
+                error = safe_text(self._redact(status.error), strip_colours=True)
+                self._news.append(
+                    Text(
+                        f"  {self.glyphs.cross} {status.name} is not available: {error}", "warning"
+                    )
+                )
+        if app.is_running:
+            with set_app(app):
+                await run_in_terminal(self._tell_news)
+        elif self._renderer is not None:
+            self._tell_news()
+
+    def _tell_news(self) -> None:
+        while self._news:
+            self.console.print(self._news.pop(0))
+
+    def busy(self, label: str) -> AbstractContextManager[None]:
+        return busy(self.console, self.palette, self.glyphs, label, animate=self._animate)
 
     async def submit(self, text: str) -> None:
         """Handle one line of input: a slash command or a message."""
         text = text.strip()
         if not text:
             return
+        if text.lower() == "cls":  # what people type to clear a Windows console
+            text = "/cls"
         if not text.startswith("/"):
-            await self.send(text)
+            await self.send(await self._with_files(text))
             return
         name, _, rest = text[1:].partition(" ")
         command = self.commands.get(name)
@@ -239,20 +327,48 @@ class Repl:
                 f"Unknown command: /{safe_text(name)}. Try /help.", style="error", markup=False
             )
             return
-        await command.handler(self, rest.strip())
+        try:
+            await command.handler(self, rest.strip())
+        except Cancelled:
+            pass
+        except (ConfigError, SecretStoreError, SessionError) as exc:
+            self.console.print(safe_text(str(exc)), style="error", markup=False)
+
+    async def _with_files(self, text: str) -> str:
+        """Only for what the user typed, so a recipe or plugin cannot attach a file this way."""
+        result = await asyncio.to_thread(attach, text, self.folder, self._redact)
+        for line in result.added:
+            self.console.print(
+                Text(f"  {self.glyphs.tick} attached {safe_text(line)}", "muted"), soft_wrap=True
+            )
+        for line in result.problems:
+            self.console.print(
+                Text(f"  {self.glyphs.dot} {safe_text(line)}", "warning"), soft_wrap=True
+            )
+        return result.text
 
     async def send(self, text: str) -> None:
         """Send a message to the model, whatever it starts with."""
         parts = [skill_text(skill) for skill in self._loaded_skills]
         self._loaded_skills.clear()
-        await self._play(self.agent.run(self.session, "\n\n".join([*parts, text])))
+        request = "\n\n".join([*parts, text, *self._remarks])
+        self._remarks.clear()
+        self.undo.begin(typed_part(text), self.session.id)
+        await self._play(self.agent.run(self.session, request))
 
     async def _play(self, events: AsyncGenerator[AgentEvent, None]) -> None:
         """Show a turn as it happens, then save the conversation."""
         problems: list[str] = []
+        names: dict[str, str] = {}
+        self.session.use_server(server_account(self.settings))
         self.console.print()
         self._renderer = TurnRenderer(
-            self.console, self.palette, self.glyphs, animate=self._animate
+            self.console,
+            self.palette,
+            self.glyphs,
+            animate=self._animate,
+            used=self.session.total_usage,
+            waiting=lambda: "Starting MCP servers" if self.mcp.starting else None,
         )
         try:
             self._renderer.start()
@@ -260,6 +376,10 @@ class Repl:
             async with contextlib.aclosing(events):
                 async for event in events:
                     self._renderer.handle(event)
+                    if isinstance(event, ToolRequested) and event.name == CALL:
+                        names[event.call_id] = unwrap(event.args)[0]
+                    if isinstance(event, ToolStarted) and event.name not in UNDOABLE:
+                        self.undo.used(names.get(event.call_id, event.name))
                     problems += await self.plugins.publish(event)
         finally:
             self._stop_watching()
@@ -271,7 +391,7 @@ class Repl:
 
     def _save_session(self) -> None:
         try:
-            self._save(self.session, self.provider.model)
+            self._save(self.session, self.settings.provider or "", self.provider.model)
         except SessionError as exc:
             if not self._save_failed:  # say it once, not after every turn
                 self.console.print(
@@ -305,15 +425,43 @@ class Repl:
 
     # --- used by commands ---
 
+    def facts(self) -> list[tuple[str, str]]:
+        """What the home screen lists. The first one is the headline."""
+        loaded = [
+            f"{count} {name}{'' if count == 1 else 's'}"
+            for count, name in (
+                (len(self.skills), "skill"),
+                (len(self.recipes), "recipe"),
+                (sum(1 for s in self.plugins.statuses if s.adds), "plugin"),
+            )
+            if count
+        ]
+        if starting := self.mcp.starting:
+            loaded.append(f"starting {starting} MCP server{'' if starting == 1 else 's'}")
+        elif ready := sum(s.error is None for s in self.mcp.statuses()):
+            loaded.append(f"{ready} MCP server{'' if ready == 1 else 's'}")
+        mode = self.agent.policy.mode
+        state = "continued" if self.session.messages else "new"
+        rows = [
+            ("ready", f"{self.provider.model} on {service_name(self.settings)}"),
+            ("folder", str(self.folder)),
+            ("chat", f"{self.session.id[:8]}, {state}"),
+            ("mode", f"{mode}: {MODE_HELP[mode]}"),
+            ("loaded", ", ".join(loaded)),
+            ("help", "type a request, @ for a file, / for commands"),
+        ]
+        return [(name, safe_text(value)) for name, value in rows if value]
+
     def show_resumed(self) -> None:
         """Remind the user where a resumed conversation stopped."""
         if not self.session.messages:
             return
         text = next((m.text for m in reversed(self.session.messages) if m.text.strip()), "")
+        asked = " ".join(safe_text(typed_part(self.session.last_request)).split())
+        if len(asked) > _ASKED_CHARS:
+            asked = f"{asked[:_ASKED_CHARS]}..."
         self.console.print(
-            f"Resumed {self.session.id[:8]}. You asked: {safe_text(self.session.last_request)}",
-            style="muted",
-            markup=False,
+            f"Resumed {self.session.id[:8]}. You asked: {asked}", style="muted", markup=False
         )
         self.console.print(safe_text(text), markup=False)
         self.console.print()
@@ -324,6 +472,10 @@ class Repl:
         else:
             self.console.print("There is nothing to summarise yet.", style="muted")
 
+    def remark(self, text: str) -> None:
+        """Tell the model something with the next message. History itself never changes."""
+        self._remarks.append(f"{NOTE}{text})")
+
     def load_skill(self, name: str) -> bool:
         """Send a skill along with the next message."""
         skill = self.skills.get(name)
@@ -333,31 +485,96 @@ class Repl:
 
     def new_session(self) -> None:
         self._loaded_skills.clear()
+        self._remarks.clear()
         self.session = Session()
         self.agent.policy.forget_all()
 
-    async def change_model(self, name: str) -> None:
+    @property
+    def store(self) -> SessionStore:
+        assert self._store is not None
+        return self._store
+
+    def saved_chats(self) -> list[SessionInfo]:
+        """Chats of this folder, newest first, without the open one."""
+        return [c for c in self.store.list(self.folder) if c.id != self.session.id]
+
+    def resume(self, session_id: str) -> None:
+        """Go on with a saved chat. The open one was saved after its last turn."""
+        session, info = self.store.load(session_id)
+        if info.folder != str(self.folder):
+            raise SessionError(f"That chat belongs to {info.folder}. Start dalal there.")
+        self.new_session()
+        self.session = session
+        self.show_resumed()
+
+    async def model_changes(self, name: str) -> dict[str, Any]:
+        """The settings for another model of the same server."""
         info = ModelInfo(name)
         with contextlib.suppress(ProviderError):
             known = {m.id: m for m in await self.provider.list_models()}
             info = known.get(name, info)
         limits = [n for n in (self.settings.max_tokens, info.max_output_tokens) if n]
-        self.settings = self.settings.model_copy(
-            update={
-                "model": name,
-                "context_window": info.context_window,
-                "max_tokens": min(limits) if limits and self.settings.max_tokens else None,
-            }
-        )
-        old, self.provider = self.provider, self._make_provider(self.settings)
-        self.agent.provider = self.provider
-        self.agent.context_window = info.context_window
-        await old.aclose()
+        return self.settings.profile | {
+            "model": name,
+            "context_window": info.context_window,
+            "max_tokens": min(limits) if limits and self.settings.max_tokens else None,
+        }
 
-    def set_theme(self, name: str) -> None:
-        self.palette = pick_palette(name, self._env)
-        self.console.pop_theme()
-        self.console.push_theme(self.palette.rich())
+    async def show_home(self) -> None:
+        await show_home(
+            self.console, self.palette, self.glyphs, self.facts(), animate=self._animate
+        )
+
+    def clear_screen(self) -> None:
+        """Empty the window and what can be scrolled back to. The conversation stays."""
+        if self.console.legacy_windows:
+            clear()
+        elif self.console.is_terminal:
+            self.console.file.write("\x1b[2J\x1b[3J\x1b[H")
+            self.console.file.flush()
+
+    # --- used by the setup, see `Chat` in commands/setup.py ---
+
+    @property
+    def setup(self) -> Setup:
+        """The questions of `dalal configure`, with their effect on this chat."""
+        assert self._setup is not None
+        return replace(self._setup, palette=self.palette, prompts=self.prompts, chat=self)
+
+    @property
+    def has_history(self) -> bool:
+        return bool(self.session.messages)
+
+    def forget_reasoning(self) -> None:
+        self.session.forget_reasoning()
+
+    async def use(self, changes: Mapping[str, Any]) -> None:
+        """Change settings between turns. If that fails, nothing has changed."""
+        settings = change(self.settings, changes)
+        if changes.keys() & {"provider", "model"}:
+            provider = self._make_provider(settings)
+            old, self.provider = self.provider, provider
+            self.agent.provider = provider
+            self.agent.context_window = settings.context_window
+            await old.aclose()
+        self.settings = settings
+        self.agent.policy.mode = settings.mode
+        if "theme" in changes:
+            self.palette = pick_palette(settings.theme, self._env)
+            self.console.pop_theme()
+            self.console.push_theme(self.palette.rich())
+
+    async def start_server(self, name: str, config: ServerConfig) -> ServerStatus:
+        """Start it, or start it again."""
+        await self.stop_server(name)
+        self.mcp.begin({name: config.model_copy(update={"enabled": True})})
+        await self.mcp.wait()
+        return next(s for s in self.mcp.statuses() if s.name == name)
+
+    async def stop_server(self, name: str, *, forget: bool = False) -> None:
+        # An "always" was for the server as it was.
+        self.agent.policy.forget_tools(f"{name}__")
+        await (self.mcp.remove(name) if forget else self.mcp.stop(name))
 
     def context_label(self) -> str:
         percent = self.session.context_percent(self.settings.context_window)
@@ -370,12 +587,25 @@ class Repl:
     def _status_bar(self) -> StyleAndTextTuples:
         mode = self.agent.policy.mode
         dot = f" {self.glyphs.dot} "
+        plain = "class:bottom-toolbar"
+        bar: StyleAndTextTuples = [(plain, "  ")]
+        percent = self.session.context_percent(self.settings.context_window)
+        if percent is not None:
+            full, empty = meter(percent / 100, self.glyphs)
+            level = "mode"
+            if percent >= _METER_WARNS:
+                level = "full" if percent >= _METER_ALARMS else "auto"
+            bar += [(f"class:bottom-toolbar.{level}", full), (plain, f"{empty} ")]
         style = "auto" if mode is Mode.AUTO else "mode"
-        return [
-            ("class:bottom-toolbar", f" {self.provider.model}{dot}"),
+        bar += [
+            (plain, f"{self.context_label()}{dot}{self.provider.model}{dot}"),
             (f"class:bottom-toolbar.{style}", str(mode)),
-            ("class:bottom-toolbar", f"{dot}{self.context_label()}{dot}{self.folder} "),
+            (plain, f"{dot}{self.folder} "),
         ]
+        if starting := self.mcp.starting:
+            turn = spin(self.glyphs, time.monotonic())
+            bar.append((f"{plain}.mode", f"{dot}{turn} starting {starting} MCP"))
+        return bar
 
     @property
     def _colour_depth(self) -> ColorDepth | None:
@@ -388,18 +618,39 @@ class Repl:
         def _(event: KeyPressEvent) -> None:
             event.current_buffer.insert_text("\n")
 
+        @Condition
+        def choosing_file() -> bool:
+            state = get_app().current_buffer.complete_state
+            if state is None or not state.completions:
+                return False
+            before = state.original_document
+            # A name that was typed in full is sent, not completed.
+            complete = before.text_before_cursor.endswith(state.completions[0].text)
+            return is_typing_mention(before) and not (complete and state.complete_index is None)
+
+        @keys.add("enter", filter=choosing_file)
+        def _(event: KeyPressEvent) -> None:
+            """Take the file and go on typing. The first one if none is marked."""
+            buffer = event.current_buffer
+            state = buffer.complete_state
+            assert state is not None
+            if state.current_completion is None:
+                buffer.apply_completion(state.completions[0])
+            else:
+                buffer.complete_state = None
+            buffer.insert_text(" ")
+
         # History stays in memory: what people type can contain secrets.
         return PromptSession(
             lambda: [("class:prompt", f"{self.glyphs.prompt} ")],
             bottom_toolbar=self._status_bar,
-            completer=SlashCompleter(self.commands),
+            completer=merge_completers(
+                [
+                    SlashCompleter(self.commands),
+                    ThreadedCompleter(MentionCompleter(FileList(self.folder))),
+                ]
+            ),
             key_bindings=keys,
             style=DynamicStyle(lambda: self.palette.prompt()),
             color_depth=self._colour_depth,
         )
-
-    async def _ask(self, question: str) -> str:
-        session: PromptSession[str] = PromptSession(
-            style=self.palette.prompt(), color_depth=self._colour_depth
-        )
-        return await session.prompt_async([("class:warning", question)])

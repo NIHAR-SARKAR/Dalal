@@ -174,3 +174,34 @@ def test_results() -> None:
     assert convert_result(structured).content == '{"a": 1}'
     long = types.CallToolResult(content=[types.TextContent(text="x" * 60_000)])
     assert len(convert_result(long).content) < 50_100
+
+
+async def test_servers_can_start_in_the_background(tmp_path: Path) -> None:
+    manager = McpManager(tmp_path, {})
+    missing = StdioServer(type="stdio", command="no-such-program-here")
+    good = StdioServer(type="stdio", command=sys.executable, args=[SERVER, "stdio"])
+    manager.begin({"calc": good, "gone": missing})
+    try:
+        assert manager.starting == 2
+        tools = manager.tools()
+        waiting = asyncio.create_task(tools.list_tools())
+        await asyncio.sleep(0)
+        waiting.cancel()  # giving up on the wait does not stop the servers
+        assert "calc__add" in [t.name for t in await tools.list_tools()]
+        assert manager.starting == 0
+        assert (await tools.check("calc__add", {"a": 1, "b": 2})).risk is Risk.EXECUTE
+        assert (await tools.call("calc__add", {"a": 1, "b": 2})).content == "3"
+        assert [s.name for s in manager.statuses() if s.error] == ["gone"]
+    finally:
+        await manager.close()
+
+
+async def test_closing_while_servers_start(tmp_path: Path) -> None:
+    manager = McpManager(tmp_path, {})
+    manager.begin({"calc": StdioServer(type="stdio", command=sys.executable, args=["-c", SLEEP])})
+    await asyncio.sleep(0.2)
+    await asyncio.wait_for(manager.close(), 8)
+    assert manager.starting == 0
+
+
+SLEEP = "import time; time.sleep(60)"

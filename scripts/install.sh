@@ -63,9 +63,9 @@ main() {
 
 download() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 2 -o "$2" "$1" || fail "could not download $1"
+        curl -fsSL --retry 2 -o "$2" "$1" || fail "could not download $1. Check your network, and that the release lists this file."
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$2" "$1" || fail "could not download $1"
+        wget -q -O "$2" "$1" || fail "could not download $1. Check your network, and that the release lists this file."
     else
         fail "curl or wget is needed"
     fi

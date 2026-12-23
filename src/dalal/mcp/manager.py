@@ -4,31 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import re
 import tempfile
-from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from types import ModuleType
+from typing import IO, TYPE_CHECKING, Any, Literal
 
-import mcp_types as types
-from mcp import Client, MCPError, RequestTimeoutError, StdioServerParameters
-from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamable_http_client
-from mcp.shared._httpx_utils import create_mcp_http_client
+from dalal.core.ports import ToolCheck, ToolResult, ToolSource, ToolSpec
+from dalal.loading import finished, in_background
+from dalal.mcp.lookup import FEW_CHARS, ToolLookup, size
+from dalal.storage.config import ServerConfig, StdioServer
 
-from dalal.core.ports import ToolSource
-from dalal.mcp.adapter import McpTools
-from dalal.storage.config import HttpServer, ServerConfig, StdioServer
-
-# The SDK logs protocol noise, which would otherwise land in the middle of the chat.
-logging.getLogger("mcp").addHandler(logging.NullHandler())
-logging.getLogger("mcp").propagate = False
+if TYPE_CHECKING:
+    import mcp_types as types
+    from mcp import Client
 
 _CLOSE_SECONDS = 10.0
-_MAX_PAGES = 50
 _STDERR_TAIL = 800
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SECRET_NAME = re.compile(r"key|token|secret|passw|auth|credential", re.IGNORECASE)
@@ -81,6 +75,22 @@ def config_secrets(config: ServerConfig) -> list[str]:
     return [v.split()[-1] for k, v in pairs.items() if _SECRET_NAME.search(k) and v.strip()]
 
 
+_sdk: Future[ModuleType] | None = None
+
+
+def _load_sdk() -> Future[ModuleType]:
+    global _sdk
+    if _sdk is None:
+        _sdk = in_background(_import_sdk)
+    return _sdk
+
+
+def _import_sdk() -> ModuleType:
+    from dalal.mcp import connection
+
+    return connection
+
+
 class _Server:
     """One connection. It lives in its own task, as the SDK requires."""
 
@@ -95,7 +105,12 @@ class _Server:
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
+    @property
+    def ready(self) -> bool:
+        return self._ready.is_set()
+
     async def start(self) -> None:
+        await finished(_load_sdk())  # not part of the server's own time limit
         self._task = asyncio.create_task(self._serve(), name=f"mcp-{self.name}")
         ready = asyncio.create_task(self._ready.wait())
         try:
@@ -121,56 +136,33 @@ class _Server:
             task.cancel()
 
     async def call(self, tool: str, args: dict[str, Any]) -> types.CallToolResult:
+        from dalal.mcp import connection
+
         if self._client is None or self._task is None or self._task.done():
-            return _failure(f"The MCP server {self.name} is no longer running.")
-        try:
-            return await self._client.call_tool(tool, args)
-        except RequestTimeoutError:
-            return _failure(f"Timed out after {self.config.timeout:g} seconds. It may have run.")
-        except MCPError as exc:
-            return _failure(f"The MCP server {self.name} reported: {exc.error.message}")
+            return connection.failure(f"The MCP server {self.name} is no longer running.")
+        return await connection.call_tool(self._client, self.name, tool, args, self.config.timeout)
+
+    def source(self) -> ToolSource:
+        from dalal.mcp import connection
+
+        return connection.McpTools(self.name, self.tools, self.call, trusted=self.config.trusted)
 
     async def _serve(self) -> None:
+        from dalal.mcp import connection
+
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
             try:
-                async with self._connect(log) as client:
-                    self.tools = await _list_all(client)
+                async with connection.connect(self.config, self._folder, log) as client:
+                    self.tools = await connection.list_all(client)
                     self._client = client
                     self._ready.set()
                     await self._stop.wait()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.error = _describe(exc) + _tail(log)
+                self.error = connection.describe(exc) + _tail(log)
             finally:
                 self._client = None
-
-    @asynccontextmanager
-    async def _connect(self, log: IO[str]) -> AsyncGenerator[Client, None]:
-        config, timeout = self.config, self.config.timeout
-        if isinstance(config, HttpServer):
-            async with (
-                create_mcp_http_client(headers=config.headers) as http,
-                Client(
-                    streamable_http_client(
-                        config.url, http_client=http, keep_open_on_network_error=True
-                    ),
-                    read_timeout_seconds=timeout,
-                    validate_tool_results=False,
-                ) as client,
-            ):
-                yield client
-            return
-        # The SDK passes on only basic variables such as PATH, plus these.
-        parameters = StdioServerParameters(
-            command=config.command, args=config.args, env=config.env, cwd=self._folder
-        )
-        async with Client(
-            stdio_client(parameters, errlog=log),  # type: ignore[arg-type]
-            read_timeout_seconds=timeout,
-            validate_tool_results=False,
-        ) as client:
-            yield client
 
 
 class McpManager:
@@ -186,12 +178,24 @@ class McpManager:
         self._on_secret = on_secret
         self._servers: list[_Server] = []
         self._failed: dict[str, str] = {}
+        self.known: dict[str, ServerConfig] = {}
+        """Every server this chat may run, also those that are off now."""
+        self._starting: asyncio.Task[None] | None = None
 
     async def start(self, servers: Mapping[str, ServerConfig]) -> list[ServerStatus]:
         """Start all enabled servers at once. A failure is reported, never raised."""
+        self.begin(servers)
+        await self.wait()
+        return self.statuses()
+
+    def begin(self, servers: Mapping[str, ServerConfig]) -> None:
+        """Start them in the background. `wait` returns when all are up or have failed."""
+        new: list[_Server] = []
         for name, config in servers.items():
             if not config.enabled:
                 continue
+            self.known[name] = config
+            self._failed.pop(name, None)
             try:
                 expanded = expand_config(config, self._env)
             except ServerError as exc:
@@ -199,9 +203,43 @@ class McpManager:
                 continue
             for secret in config_secrets(expanded):
                 self._on_secret(secret)
-            self._servers.append(_Server(name, expanded, self._folder))
-        await asyncio.gather(*(server.start() for server in self._servers))
-        return self.statuses()
+            new.append(_Server(name, expanded, self._folder))
+        if new:
+            _load_sdk()
+            self._servers += new
+            # Always in the same order, so that a restart does not change the list of tools.
+            order = list(self.known)
+            self._servers.sort(key=lambda s: order.index(s.name))
+            self._starting = asyncio.create_task(
+                self._start_all(new, self._starting), name="mcp-start"
+            )
+
+    async def _start_all(self, new: list[_Server], before: asyncio.Task[None] | None) -> None:
+        waiting = [before] if before is not None else []
+        await asyncio.gather(*(server.start() for server in new), *waiting)
+
+    async def stop(self, name: str) -> None:
+        """Turn a server off. It stays in `known`."""
+        self._failed.pop(name, None)
+        found = [s for s in self._servers if s.name == name]
+        self._servers = [s for s in self._servers if s.name != name]
+        await asyncio.gather(*(server.close() for server in found))
+
+    async def remove(self, name: str) -> None:
+        await self.stop(name)
+        self.known.pop(name, None)
+
+    async def wait(self) -> None:
+        if self._starting is not None:
+            # Whoever waits may be cancelled. The servers go on starting.
+            await asyncio.shield(self._starting)
+
+    @property
+    def starting(self) -> int:
+        """How many servers are not up yet. Zero once `wait` would return."""
+        if self._starting is None or self._starting.done():
+            return 0
+        return max(1, sum(not s.ready and s.error is None for s in self._servers))
 
     def statuses(self) -> list[ServerStatus]:
         running = [ServerStatus(s.name, len(s.tools), s.error) for s in self._servers]
@@ -209,42 +247,71 @@ class McpManager:
         return sorted(running + failed, key=lambda s: s.name)
 
     def sources(self) -> list[ToolSource]:
-        return [
-            McpTools(s.name, s.tools, s.call, trusted=s.config.trusted)
-            for s in self._servers
-            if s.tools
-        ]
+        return [source for source, _ in self.configured()]
+
+    def configured(self) -> list[tuple[ToolSource, ServerConfig]]:
+        """The tools of each running server, with its settings."""
+        return [(s.source(), s.config) for s in self._servers if s.tools]
+
+    def set_details(self, name: str, when: Literal["always", "on_demand"]) -> None:
+        """Change when the model gets the descriptions of a server's tools."""
+        change = {"tool_details": when}
+        self.known[name] = self.known[name].model_copy(update=change)
+        for server in self._servers:
+            if server.name == name:
+                server.config = server.config.model_copy(update=change)
+
+    async def tools_of(self, name: str) -> list[ToolSpec]:
+        found = [s.source() for s in self._servers if s.name == name and s.tools]
+        return [spec for source in found for spec in await source.list_tools()]
+
+    def tools(self) -> ToolSource:
+        """The tools of all servers together. Listing them waits until the servers are up."""
+        return _ServerTools(self)
 
     async def close(self) -> None:
+        if self._starting is not None and not self._starting.done():
+            self._starting.cancel()
+            await asyncio.wait({self._starting})
         await asyncio.gather(*(server.close() for server in self._servers))
 
 
-async def _list_all(client: Client) -> list[types.Tool]:
-    if client.server_capabilities.tools is None:
-        return []
-    tools: list[types.Tool] = []
-    cursor: str | None = None
-    for _ in range(_MAX_PAGES):
-        page = await client.list_tools(cursor=cursor)
-        tools += page.tools
-        cursor = page.next_cursor
-        if cursor is None:
-            break
-    return tools
+def on_demand(config: ServerConfig, tools: Sequence[ToolSpec]) -> bool:
+    """Whether the model gets only the names of these tools until it asks for more."""
+    if config.tool_details == "auto":
+        return size(tools) > FEW_CHARS
+    return config.tool_details == "on_demand"
 
 
-def _failure(message: str) -> types.CallToolResult:
-    return types.CallToolResult(content=[types.TextContent(text=message)], is_error=True)
+class _ServerTools:
+    def __init__(self, manager: McpManager) -> None:
+        self._manager = manager
+        self._owners: dict[str, ToolSource] = {}
 
+    async def list_tools(self) -> list[ToolSpec]:
+        await self._manager.wait()
+        self._owners.clear()
+        specs = []
+        lookup = ToolLookup()
+        for source, config in self._manager.configured():
+            tools = await source.list_tools()
+            if on_demand(config, tools):
+                lookup.add(source, tools)
+                continue
+            self._owners |= {spec.name: source for spec in tools}
+            specs += tools
+        for spec in await lookup.list_tools():
+            self._owners[spec.name] = lookup
+            specs.append(spec)
+        return specs
 
-def _describe(exc: BaseException) -> str:
-    while isinstance(exc, BaseExceptionGroup):
-        exc = exc.exceptions[0]
-    if isinstance(exc, FileNotFoundError):
-        return "the command was not found"
-    if isinstance(exc, MCPError):
-        return exc.error.message
-    return f"{type(exc).__name__}: {exc}"
+    async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
+        return await self._owners[name].check(name, args)
+
+    async def call(
+        self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
+    ) -> ToolResult:
+        return await self._owners[name].call(name, args, allowed_paths=allowed_paths)
 
 
 def _tail(log: IO[str]) -> str:
