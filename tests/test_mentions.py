@@ -39,7 +39,7 @@ def project(tmp_path: Path) -> Path:
     }.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8")
-    (tmp_path / "outside.txt").write_text("private", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("a secret plan", encoding="utf-8")
     return root
 
 
@@ -65,7 +65,7 @@ def test_words_that_name_no_file_are_left_alone(project: Path, text: str) -> Non
 def test_what_is_not_attached(project: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside.txt"
     result = attach(f"@../outside.txt @{outside.as_posix()} @logo.bin", project, redact)
-    assert "private" not in result.text and result.added == []
+    assert "secret plan" not in result.text and result.added == []
     assert len(result.problems) == 2 and "outside this folder" in result.problems[0]
     assert "binary" in result.problems[1]
 
@@ -75,7 +75,7 @@ def test_a_link_out_of_the_folder_is_not_followed(project: Path, tmp_path: Path)
         (project / "link.txt").symlink_to(tmp_path / "outside.txt")
     except OSError:
         pytest.skip("links need a permission here")
-    assert "private" not in attach("@link.txt", project, redact).text
+    assert "secret plan" not in attach("@link.txt", project, redact).text
     assert "link.txt" not in FileList(project).names()
 
 

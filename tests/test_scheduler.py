@@ -441,7 +441,7 @@ async def test_a_run_uses_only_its_tools(
     model: Callable[..., ReplProvider],  # noqa: F811
 ) -> None:
     (home / "a.txt").write_text("hello")
-    (home.parent / "outside.txt").write_text("private")
+    (home.parent / "outside.txt").write_text("a secret plan")
     provider = model(
         reply(
             "Let me look.",
@@ -458,7 +458,7 @@ async def test_a_run_uses_only_its_tools(
     assert run.result.startswith("It says hello.") and "Refused" in run.result
     assert "read_file outside the folder" in run.result and not (home / "b.txt").exists()
     assert provider.tools_seen[0] == ["read_file"]
-    assert "private" not in str(provider.requests)
+    assert "secret plan" not in str(provider.requests)
     asked = provider.requests[0][0].text
     assert asked.startswith("look\n\n") and 'scheduled task "job"' in asked
     assert startup.session_store().load(run.chat)[1].folder == str(home)
@@ -526,6 +526,8 @@ async def test_a_real_process(server: str, tmp_path: Path, monkeypatch: pytest.M
         monkeypatch.setenv(name, str(tmp_path))
     if sys.platform == "win32" and not str(cfg.user_config_dir()).startswith(str(tmp_path)):
         pytest.skip("this version of platformdirs cannot be pointed elsewhere")
+    # This process must not use the real keyring, and the fixture does not reach it.
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
     settings = {"provider": "openai_compat", "base_url": server, "model": "m", "api": "chat"}
     cfg.save_user_config(startup.config_path(), settings)
     folder = tmp_path / "work"

@@ -1,0 +1,75 @@
+name: Platform
+
+# Tests, builds and publishes one program. Each platform runs this by itself, so none waits for
+# another or fails with it.
+on:
+  workflow_call:
+    inputs:
+      test-on:
+        description: The machine to test on.
+        type: string
+        required: true
+      build-on:
+        description: The machine to build on.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    with:
+      systems: '["${{ inputs.test-on }}"]'
+
+  build:
+    needs: test
+    runs-on: ${{ inputs.build-on }}
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.13"
+      UV_PYTHON_PREFERENCE: only-managed # system builds can lack the shared library
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --locked --group release python scripts/build_binary.py
+      - name: Check that the program starts
+        shell: bash
+        run: ./dist/dalal-* info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.build-on }}
+          path: dist/dalal-*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.build-on }}
+          path: dist
+      - name: Write the checksum, and the winget manifests for Windows
+        run: |
+          cd dist
+          program=$(echo dalal-*)
+          sha256sum "$program" > "$program.sha256"
+          python3 ../scripts/build_manifests.py --repo "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" --sums "$program.sha256" --out .
+      - name: Add them to the release, and show it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

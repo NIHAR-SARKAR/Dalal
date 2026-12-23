@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.systems || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(inputs.systems || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest"]') }}
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -34,4 +34,10 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src tests examples/dalal-hello/src
       - run: uv run lint-imports
-      - run: uv run pytest
+      - name: Run the tests
+        shell: bash
+        run: |
+          uv run pytest 2>&1 | tee "$RUNNER_TEMP/tests.log" && exit 0
+          # Failures also go on the page of the run, which needs no login.
+          grep -E '^(FAILED|ERROR|E  ) ' "$RUNNER_TEMP/tests.log" | head -n 10 | sed 's/^/::error::/'
+          exit 1

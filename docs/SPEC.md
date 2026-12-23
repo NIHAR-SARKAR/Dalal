@@ -246,8 +246,9 @@ A name ending in .yaml or .yml is a path. `run` stops if a value is missing; the
 
 ## Package managers
 `scripts/build_manifests.py` writes a Homebrew formula (for your own tap) and winget manifests
-from a release's checksums. The release workflow attaches them. It publishes Windows and Linux first
-and adds macOS and the formula in separate jobs, because GitHub often has no free Mac. The license is MIT.
+from the checksums of the programs. The release workflow tests, builds and publishes each platform by
+itself (`platform.yml`), each program with its own `.sha256`, so one that fails or waits stops no other.
+The release is hidden until it has a program. The formula comes last, because it names four programs. The license is MIT.
 
 ## Commands
 Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
@@ -309,7 +310,7 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
    Done when: it can fix a failing test in a sample project.
    Status: built. See README for what is untested.
 2. MCP, skills, context files, sessions, compaction, `run`, install scripts, release CI
-   (3 OS test matrix, PyInstaller binaries with SHA-256 checksums on tags).
+   (test matrix of 3 systems, with Linux on x64 and ARM, PyInstaller binaries with SHA-256 checksums on tags).
    Done when: a third-party MCP server and a custom skill work with no code change.
    Status: built. The repository is https://github.com/NIHAR-SARKAR/Dalal.
 3. Plugins, YAML recipes with parameters, Homebrew and winget manifests.

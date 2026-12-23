@@ -1,12 +1,20 @@
 # Dalal(agent)
 
+> **Why "Dalal"?** *Dalal* (दलाल) is the Hindi word for an agent: the person who knows a guy, who knows
+> a guy, who can get it done by Tuesday. Ours works the same way, only the guys are language models and
+> MCP servers. It makes the calls, handles the paperwork and shows you the deal before you sign.
+> Unlike the traditional kind, it asks before it changes anything, writes down everything it did, and
+> has never once said "trust me, my friend, special price". Its commission is paid in tokens.
+
 A console AI agent in Python. It reads and edits files, searches and runs commands in the
 current folder, and asks before it changes anything. You can extend it with MCP servers, skills,
 recipes and plugins. All three phases of `docs/SPEC.md` are built.
 
 ## Install it
-These download the latest release and check its checksum. They work once a release with the
-programs exists: see "Release it" below.
+These download the latest release and check its checksum. There are programs for Windows, and for macOS
+and Linux on both Intel or AMD (x64) and ARM. Linux on ARM, such as a Raspberry Pi, must be a 64-bit
+system with glibc 2.35 or newer: Raspberry Pi OS 12, Ubuntu 22.04 or Debian 12. Windows on ARM runs
+the x64 program.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh    # Linux, macOS
@@ -366,13 +374,14 @@ asks questions: it refuses anything that needs approval unless you pass `--mode 
 
 ## Release it
 1. Set the same version in `pyproject.toml` and `src/dalal/__init__.py`. A test compares them.
-2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.3.0.md`.
-3. Push a tag such as `v0.3.0`. It must start with `v` and match the version. The
-   release workflow runs the tests, builds the programs and publishes them with checksums, a
-   Homebrew formula and winget manifests. A release made on the website with another tag, such as
-   `beta`, gets no programs, so the install commands above fail. The macOS programs and the formula
-   are added when GitHub has a free Mac. If those jobs were cancelled, open the run under "Actions"
-   and choose "Re-run failed jobs".
+2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.4.0.md`.
+3. Push a tag such as `v0.4.0`. It must start with `v` and match the version. The
+   release workflow then tests, builds and publishes each system by itself: Windows, Linux x64, Linux
+   ARM, macOS ARM and macOS Intel. If one fails or waits, the others are published anyway. Open the
+   run under "Actions" and choose "Re-run failed jobs" to add the missing one later. The winget files
+   come with Windows, and the Homebrew formula when all Linux and macOS programs are there. GitHub
+   often has few free Macs, so macOS can take hours. Until a system is published, its install command
+   says that the program is missing.
 4. Homebrew: copy `dalal.rb` from the release to `Formula/` in a repository of yours called
    `homebrew-tap`. People then run `brew install NIHAR-SARKAR/tap/dalal`.
 5. winget: put the three `.yaml` files in a folder, run `winget validate FOLDER`, and send them to
@@ -392,7 +401,7 @@ uv run mypy src tests examples/dalal-hello/src
 uv run lint-imports
 ```
 
-Tests make no real API calls. They run on Windows, Linux and macOS for every push to GitHub. Not
+Tests make no real API calls. They run on Windows, Linux (x64 and ARM) and macOS for every push to GitHub. Not
 tested: live model servers of any provider, the chat in a macOS terminal, a real `brew install` or
 `winget install`, the release workflow, and
 scheduled tasks over several days or while a computer sleeps.

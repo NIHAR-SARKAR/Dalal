@@ -26,21 +26,30 @@ function Install-Dalal {
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         Write-Host "Downloading $name"
-        foreach ($file in $name, 'SHA256SUMS') {
+        # The error itself can hold a whole web page, or hide that the file is missing.
+        try {
+            Invoke-WebRequest -UseBasicParsing "$url/$name" -OutFile (Join-Path $work $name)
+        } catch {
+            throw "install: could not download $url/$name. " +
+                'Check your network, and that the release lists this file.'
+        }
+        $sums = Join-Path $work 'sums'
+        try {
+            Invoke-WebRequest -UseBasicParsing "$url/$name.sha256" -OutFile $sums
+        } catch {
+            # Releases up to 0.3.0 have one list of checksums instead.
             try {
-                Invoke-WebRequest -UseBasicParsing "$url/$file" -OutFile (Join-Path $work $file)
+                Invoke-WebRequest -UseBasicParsing "$url/SHA256SUMS" -OutFile $sums
             } catch {
-                # The error itself can hold a whole web page, or hide that the file is missing.
-                throw "install: could not download $url/$file. " +
-                    'Check your network, and that the release lists this file.'
+                throw "install: could not download the checksum of $name"
             }
         }
 
-        $expected = Get-Content (Join-Path $work 'SHA256SUMS') | ForEach-Object {
+        $expected = Get-Content $sums | ForEach-Object {
             $hash, $file = $_ -split '\s+\*?', 2
             if ($file -eq $name) { $hash }
         }
-        if (-not $expected) { throw "install: SHA256SUMS does not list $name" }
+        if (-not $expected) { throw "install: the release has no checksum for $name" }
         $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $work $name)).Hash
         if ($actual -ne $expected) {
             throw 'install: the checksum does not match, so nothing was installed'
