@@ -25,6 +25,12 @@ def test_manifests() -> None:
     assert len(files) == 4
 
 
+def test_a_release_can_start_without_the_macos_programs() -> None:
+    sums = "".join(line for line in SUMS.splitlines(keepends=True) if "macos" not in line)
+    files = build("someone/dalal", "v1.2.3", sums)
+    assert len(files) == 3 and "dalal.rb" not in files
+
+
 @pytest.mark.parametrize(
     ("repo", "tag", "sums"),
     [("x", "v1", SUMS), ("a/b", "main", SUMS), ("a/b", "v1", SUMS.replace("linux", "beos"))],

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator
 
@@ -69,6 +70,32 @@ def flip(line: Text, shown: float, palette: Palette, *, row: int = 0, ascii_only
     return result
 
 
+@contextlib.contextmanager
+def no_echo() -> Iterator[None]:
+    """Keep typed keys out of the picture. They wait for the next question.
+
+    Only Linux and macOS terminals echo keys while nothing reads them.
+    """
+    if sys.platform == "win32":
+        yield
+        return
+    import termios
+
+    try:
+        keyboard = sys.stdin.fileno()
+        before = termios.tcgetattr(keyboard)
+    except (OSError, ValueError, termios.error):  # not a terminal
+        yield
+        return
+    quiet = [*before]
+    quiet[3] = before[3] & ~termios.ECHO
+    termios.tcsetattr(keyboard, termios.TCSANOW, quiet)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(keyboard, termios.TCSANOW, before)
+
+
 async def play(
     console: Console,
     frame: Callable[[float], RenderableType],
@@ -82,7 +109,7 @@ async def play(
     Servers and libraries go on starting meanwhile.
     """
     began = clock()
-    with Live(console=console, auto_refresh=False) as live:
+    with no_echo(), Live(console=console, auto_refresh=False) as live:
         while (done := (clock() - began) / seconds) < 1:
             live.update(frame(done), refresh=True)
             await sleep(1 / 30)

@@ -78,6 +78,7 @@ In the chat, type `/` for commands:
 | `/mode`, `/theme` | when to ask, and the colours |
 | `/mcp` | shows MCP servers: see their tools, restart, turn on or off, add one |
 | `/tools`, `/skills`, `/recipe` | what the model can use |
+| `/scheduler` | plans tasks for later and shows them, see [Scheduled tasks](#scheduled-tasks) |
 | `/undo` | puts back the files that the last request changed |
 | `/doctor` | looks for problems with the setup |
 | `/status` | settings and token use |
@@ -90,7 +91,7 @@ In the chat, type `/` for commands:
 When you choose from a list, Dalal asks whether the change is for this chat only or also for new
 ones. With a value, such as `/mode auto` or `/profile Azure`, it is for this chat only.
 
-In the terminal: `dalal`, `run`, `session`, `configure`, `mcp`, `skills`, `recipe`, `plugins`,
+In the terminal: `dalal`, `run`, `session`, `scheduler`, `configure`, `mcp`, `skills`, `recipe`, `plugins`,
 `info` and `doctor`. Add `--help` to any of them. Options for a chat: `--provider`, `--model`, `--mode`, `--theme`
 and `--no-anim`, which turns the animation off. Setting `NO_COLOR` turns the colours off.
 
@@ -251,6 +252,47 @@ for the config file.
 A project's own files are used only after you accept them, and again whenever they change. Each
 MCP server that a project defines needs a separate yes.
 
+## Scheduled tasks
+A scheduled task is a request that Dalal sends at a time you choose. Write it in ordinary words:
+```
+/scheduler add every weekday at 9 summarise my unread mail
+/scheduler add in 20 minutes remind me to call the office
+/scheduler add on the 1st of every month at 10 list the invoices in this folder
+/scheduler add every 2 hours check that the website answers
+```
+
+Dalal asks for what is missing, such as the time. It then asks which tools the task may use, shows
+the finished task and saves it after your yes. You can also ask in the chat: "remind me tomorrow at 9
+to send the report". The model then fills in the task, and you still confirm it.
+
+| Command | What it does |
+| --- | --- |
+| `/scheduler` | shows the tasks and a menu |
+| `/scheduler viewall` | shows all tasks and the next 24 hours |
+| `/scheduler active` or `inactive` | shows the tasks that are on or off. With a name, turns that one on or off |
+| `/scheduler add` | plans a task. Without words, it asks step by step |
+| `/scheduler update NAME` | changes the time, the request, the tools or the name |
+| `/scheduler delete NAME` | removes a task, after asking |
+| `/scheduler run NAME` | runs it now |
+| `/scheduler log NAME` | shows its last answers |
+
+Part of a name is enough. Without a name, you choose from a list.
+
+**When tasks run.** Tasks run while a Dalal chat is open, in any folder. To run them without a chat,
+leave `dalal scheduler run` open in a terminal. Nothing is installed in Windows or Linux, so no task
+runs while Dalal is closed or the computer sleeps. At the next start, Dalal lists what was missed and
+asks what to run. A task runs in its own process, so you can go on typing, and its answer appears in
+the chat. `/resume` can go on from that answer.
+
+**What tasks may do.** Nobody is there to say yes, so a task uses only the tools you ticked, from
+Dalal, plugins or MCP servers, and these run without asking. Everything else is refused, and so are
+files outside the task's folder. Tick `shell` and `write_file` with care. A task stops after 30 minutes.
+
+**Good to know.** Every run uses tokens, so "every minute" can get expensive. Tasks use your saved
+model, not one chosen for a single chat. The API key must be saved or in an environment variable.
+
+In the terminal there are `dalal scheduler`, `dalal scheduler list`, `add` and `run`.
+
 ## Recipes
 A recipe is a saved request with parameters. Put this in `recipes/review.yaml`, next to the config
 file that `dalal info` shows, or in `.dalal/recipes/` of a project:
@@ -324,11 +366,13 @@ asks questions: it refuses anything that needs approval unless you pass `--mode 
 
 ## Release it
 1. Set the same version in `pyproject.toml` and `src/dalal/__init__.py`. A test compares them.
-2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.2.0.md`.
-3. Push a tag such as `v0.2.0`. It must start with `v` and match the version. The
+2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.3.0.md`.
+3. Push a tag such as `v0.3.0`. It must start with `v` and match the version. The
    release workflow runs the tests, builds the programs and publishes them with checksums, a
    Homebrew formula and winget manifests. A release made on the website with another tag, such as
-   `beta`, gets no programs, so the install commands above fail.
+   `beta`, gets no programs, so the install commands above fail. The macOS programs and the formula
+   are added when GitHub has a free Mac. If those jobs were cancelled, open the run under "Actions"
+   and choose "Re-run failed jobs".
 4. Homebrew: copy `dalal.rb` from the release to `Formula/` in a repository of yours called
    `homebrew-tap`. People then run `brew install NIHAR-SARKAR/tap/dalal`.
 5. winget: put the three `.yaml` files in a folder, run `winget validate FOLDER`, and send them to
@@ -350,7 +394,8 @@ uv run lint-imports
 
 Tests make no real API calls. They run on Windows, Linux and macOS for every push to GitHub. Not
 tested: live model servers of any provider, the chat in a macOS terminal, a real `brew install` or
-`winget install`, and the release workflow.
+`winget install`, the release workflow, and
+scheduled tasks over several days or while a computer sleeps.
 
 ## License
 MIT, see `LICENSE`.

@@ -98,7 +98,7 @@ ManifestVersion: {schema}
 
 
 def build(repo: str, tag: str, sums: str) -> dict[str, str]:
-    """File names and contents."""
+    """File names and contents. The formula needs the macOS programs, which can come later."""
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo):
         raise SystemExit(f"not a GitHub repository: {repo}")
     if not re.fullmatch(r"v\d+(\.\d+)*[A-Za-z0-9.-]*", tag):
@@ -108,7 +108,7 @@ def build(repo: str, tag: str, sums: str) -> dict[str, str]:
         found = re.fullmatch(r"([0-9a-f]{64})\s+\*?dalal-([a-z0-9-]+)(?:\.exe)?", line.strip())
         if found:
             hashes[found[2].replace("-", "_")] = found[1]
-    needed = {"macos_arm64", "macos_x64", "linux_x64", "windows_x64"}
+    needed = {"linux_x64", "windows_x64"}
     if missing := sorted(needed - set(hashes)):
         raise SystemExit(f"SHA256SUMS does not list: {', '.join(missing)}")
     owner = repo.split("/")[0]
@@ -126,7 +126,9 @@ def build(repo: str, tag: str, sums: str) -> dict[str, str]:
     }
     values["windows_x64"] = values["windows_x64"].upper()
     files = {f"{package}{part}.yaml": text.format(**values) for part, text in WINGET.items()}
-    return {"dalal.rb": FORMULA.format(**values), **files}
+    if {"macos_arm64", "macos_x64"} <= set(hashes):
+        files["dalal.rb"] = FORMULA.format(**values)
+    return files
 
 
 def main() -> None:

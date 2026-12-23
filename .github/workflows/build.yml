@@ -1,0 +1,42 @@
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      systems:
+        description: JSON list of the systems to build on.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.13"
+      UV_PYTHON_PREFERENCE: only-managed # system builds can lack the shared library
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Check that the tag matches the version
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: uv run --locked --group release python scripts/build_binary.py
+      - name: Check that the program starts
+        shell: bash
+        run: ./dist/dalal-* info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: dist/dalal-*
+          if-no-files-found: error

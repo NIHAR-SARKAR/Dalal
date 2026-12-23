@@ -27,6 +27,7 @@ from dalal.core.ports import ModelInfo, ToolSource
 from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.recipes import RecipeFile
+from dalal.scheduler.store import TaskStore
 from dalal.skills.loader import Skill
 from dalal.storage.config import ConfigError, Settings
 from dalal.storage.sessions import SessionError, SessionStore
@@ -111,6 +112,7 @@ class Rig:
             store=store,
             plugins=plugins,
             recipes=recipes,
+            tasks=TaskStore(folder / "schedule.db"),
         )
 
     def make_client(self, kind: str, **options: Any) -> ReplProvider:
@@ -346,6 +348,7 @@ async def test_servers_start_while_the_prompt_is_open() -> None:
     servers = SlowServers()
     rig = Rig(reply("hello"), mcp=servers)
     assert ("loaded", "1 skill, starting 2 MCP servers") in rig.repl.facts()
+    await rig.repl.show_home()
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         chat = asyncio.create_task(rig.repl.run())
         await asyncio.sleep(0.3)
@@ -360,6 +363,21 @@ async def test_servers_start_while_the_prompt_is_open() -> None:
         await asyncio.wait_for(chat, 5)
     assert ("loaded", "1 skill, 1 MCP server") in rig.repl.facts()  # the broken one is not counted
     assert rig.printed().count("good ready") == 1 and "hello" in rig.printed()
+
+
+async def test_servers_that_are_ready_before_the_prompt_are_still_told_about() -> None:
+    servers = SlowServers()
+    rig = Rig(mcp=servers)
+    await rig.repl.show_home()
+    servers.up.set()
+    servers.left = 0
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        chat = asyncio.create_task(rig.repl.run())
+        await asyncio.sleep(0.3)
+        pipe.send_text("/exit\r")
+        await asyncio.wait_for(chat, 5)
+    assert rig.printed().count("good ready") == 1
+    assert "bad is not available: broke" in rig.printed()
 
 
 def test_status_bar_meter() -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from rich.console import Console
 
@@ -13,7 +13,7 @@ from dalal.core import events as ev
 from dalal.core.agent import Agent
 from dalal.core.context import Session
 from dalal.core.permissions import PermissionPolicy
-from dalal.core.ports import Decision, ToolRequest
+from dalal.core.ports import Approver, Decision, ToolRequest, ToolSource
 from dalal.storage.secrets import server_account
 from dalal.storage.sessions import SessionError
 
@@ -32,20 +32,25 @@ async def run_once(
     as_json: bool,
     write: Callable[[str], None],
     console: Console,
+    session: Session | None = None,
+    tools: Sequence[ToolSource] | None = None,
+    approver: Approver | None = None,
+    policy: PermissionPolicy | None = None,
 ) -> bool:
     """Run one turn. The answer goes to `write`, progress to `console`."""
     provider = runtime.make_provider(runtime.settings)
     agent = Agent(
         provider,
-        runtime.tools,
-        DenyAll(),
-        PermissionPolicy(runtime.settings.mode),
+        runtime.tools if tools is None else tools,
+        approver or DenyAll(),
+        policy or PermissionPolicy(runtime.settings.mode),
         system=runtime.system,
         max_turns=runtime.settings.max_turns,
         context_window=runtime.settings.context_window,
         redact=runtime.redact,
     )
-    session = Session(server=server_account(runtime.settings))
+    session = session or Session()
+    session.use_server(server_account(runtime.settings))
     reason = ev.FinishReason.ERROR
     labels: dict[str, str] = {}
     open_line = False

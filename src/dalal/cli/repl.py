@@ -38,11 +38,12 @@ from prompt_toolkit.keys import Keys
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import clear
 from prompt_toolkit.styles import DynamicStyle
-from rich.console import Console
+from rich.console import Console, RenderableType
 from rich.text import Text
 
 from dalal.cli.animations import busy, meter, spin
 from dalal.cli.commands import CommandRegistry
+from dalal.cli.commands.scheduler import Planner, ToolList
 from dalal.cli.commands.services import service_name
 from dalal.cli.commands.setup import Setup
 from dalal.cli.home import show_home
@@ -56,17 +57,23 @@ from dalal.cli.mentions import (
 )
 from dalal.cli.prompts import Cancelled, Choice, Prompts, TerminalPrompts
 from dalal.cli.render import TurnRenderer, approval_panel, safe_text
+from dalal.cli.schedule_view import result_panel
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
 from dalal.core.agent import Agent
 from dalal.core.context import Session
 from dalal.core.events import AgentEvent, ToolRequested, ToolStarted
 from dalal.core.permissions import MODE_HELP, Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
-from dalal.mcp.lookup import CALL, unwrap
+from dalal.mcp.lookup import CALL, LOOK_UP, unwrap
 from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.providers import ModelProvider
 from dalal.recipes import RecipeFile
+from dalal.scheduler.runner import Runner
+from dalal.scheduler.store import Run, ScheduleError, Task, TaskStore
+from dalal.scheduler.tool import NAME as SCHEDULER
+from dalal.scheduler.tool import SchedulerArgs
+from dalal.scheduler.when import countdown
 from dalal.skills.loader import Skill
 from dalal.skills.tool import skill_text
 from dalal.storage.config import ConfigError, ServerConfig, Settings, change
@@ -167,7 +174,14 @@ class SlashCompleter(Completer):
         self, document: Document, complete_event: CompleteEvent
     ) -> Iterable[Completion]:
         text = document.text
-        if not text.startswith("/") or " " in text or "\n" in text:
+        if not text.startswith("/") or "\n" in text:
+            return
+        name, space, rest = text[1:].partition(" ")
+        if space:
+            command = self._commands.get(name)
+            for option, help in (command.options if command else {}).items():
+                if " " not in rest and option.startswith(rest):
+                    yield Completion(option, start_position=-len(rest), display_meta=help)
             return
         for command in self._commands:
             if command.name.startswith(text[1:]):
@@ -195,6 +209,7 @@ class Repl:
         skills: Sequence[Skill] = (),
         mcp: McpManager | None = None,
         setup: Setup | None = None,
+        tasks: TaskStore,
         save: Callable[[Session, str, str], None] = lambda session, provider, model: None,
         session: Session | None = None,
         store: SessionStore | None = None,
@@ -244,15 +259,31 @@ class Repl:
         )
         self._renderer: TurnRenderer | None = None
         self._prompt: PromptSession[str] | None = None
-        self._news: list[Text] = []
-        """Lines about servers, kept until nothing else is using the terminal."""
+        self._news: list[RenderableType] = []
+        """Lines about servers and tasks, kept until nothing else is using the terminal."""
+        self._asking = False
+        self._servers_promised = False
+        """The home screen said that servers are starting, so the user waits for the outcome."""
+        self.runner = Runner(tasks, self)
+        self.planner = Planner(
+            console,
+            self.prompts,
+            self.runner,
+            folder,
+            look=lambda: (self.palette, self.glyphs),
+            tools=self._task_tools,
+            animate=animate,
+        )
         self._keys = KeyWatcher(self.agent.cancel, make_input) if make_input else None
 
     # --- running ---
 
     async def run(self) -> None:
         self._prompt = self._prompt_session()
-        watcher = asyncio.create_task(self._watch_servers())
+        watchers = [
+            asyncio.create_task(work)
+            for work in (self._watch_servers(), self.runner.run(), self._watch_tasks())
+        ]
         try:
             while not self.leaving:
                 self._tell_news()
@@ -264,11 +295,12 @@ class Repl:
                     break
                 await self.submit(text)
         finally:
-            watcher.cancel()
+            for watcher in watchers:
+                watcher.cancel()
 
     async def _watch_servers(self) -> None:
         """Keep the status bar moving while servers start, then say how it went."""
-        if not self.mcp.starting:
+        if not self._servers_promised:
             return
         assert self._prompt is not None
         app = self._prompt.app
@@ -297,15 +329,84 @@ class Repl:
                         f"  {self.glyphs.cross} {status.name} is not available: {error}", "warning"
                     )
                 )
-        if app.is_running:
+        await self._announce()
+
+    async def _announce(self) -> None:
+        """Print the news above what the user types or the model writes, if that is possible now."""
+        app = self._prompt.app if self._prompt is not None else None
+        if not self._news:
+            return
+        if app is not None and app.is_running:
             with set_app(app):
                 await run_in_terminal(self._tell_news)
-        elif self._renderer is not None:
+        elif self._renderer is not None and not self._asking:
             self._tell_news()
 
     def _tell_news(self) -> None:
         while self._news:
             self.console.print(self._news.pop(0))
+
+    async def _watch_tasks(self) -> None:
+        """Keep the status bar right, and tell what scheduled tasks say."""
+        shown = ""
+        while True:
+            if (label := self._task_label()) != shown and self._prompt is not None:
+                shown = label
+                self._prompt.app.invalidate()
+            await self._announce()
+            await asyncio.sleep(0.1 if self.runner.working else 0.5)
+
+    # --- implements Listener for scheduled tasks ---
+
+    def started(self, task: Task) -> None:
+        self._news.append(
+            Text.assemble(
+                (f"  {self.glyphs.on} ", "primary"),
+                safe_text(task.name),
+                (" started", "muted"),
+            )
+        )
+
+    def finished(self, task: Task, run: Run) -> None:
+        self._news.append(result_panel(self.palette, self.glyphs, task, run))
+
+    def missed(self, task: Task) -> None:
+        text = f"  {self.glyphs.off} {task.name} was missed. /scheduler run {task.name} runs it now"
+        self._news.append(Text(safe_text(text), "warning"))
+
+    def failed(self, problem: str) -> None:
+        self._news.append(Text(f"  {self.glyphs.cross} Scheduler: {safe_text(problem)}", "warning"))
+
+    def _task_label(self) -> str:
+        """What the status bar says about tasks: the ones that run, or else the next one."""
+        if working := self.runner.working:
+            names = ", ".join(w.task.name for w in working)
+            return f"{spin(self.glyphs, time.monotonic())} {safe_text(names)}"
+        first = next((t for t in self.runner.tasks if t.next_run is not None), None)
+        if first is None or first.next_run is None:
+            return ""
+        left = first.next_run - self.runner.clock()
+        # By the minute, so that the bar is not drawn again every second.
+        soon = countdown(left) if left < 60 else countdown(left // 60 * 60)
+        return f"{safe_text(first.name)} in {soon}"
+
+    async def _task_tools(self) -> ToolList:
+        found = ToolList(servers={s.name: [] for s in self.mcp.statuses() if s.error is None})
+        for name in found.servers:
+            found.servers[name] = [spec.name for spec in await self.mcp.tools_of(name)]
+        reserved = {"load_skill", LOOK_UP, CALL, SCHEDULER}
+        for source in self.tools:
+            for spec in await source.list_tools():
+                if spec.name not in reserved and "__" not in spec.name:
+                    found.single.append(spec)
+        return found
+
+    async def arrange(self, args: SchedulerArgs) -> str:
+        """The model wants to change the schedule: the user completes and confirms it."""
+        if args.action == "list":
+            return await self.planner.handle(args)
+        with self.terminal_released():
+            return await self.planner.handle(args)
 
     def busy(self, label: str) -> AbstractContextManager[None]:
         return busy(self.console, self.palette, self.glyphs, label, animate=self._animate)
@@ -331,7 +432,7 @@ class Repl:
             await command.handler(self, rest.strip())
         except Cancelled:
             pass
-        except (ConfigError, SecretStoreError, SessionError) as exc:
+        except (ConfigError, SecretStoreError, SessionError, ScheduleError) as exc:
             self.console.print(safe_text(str(exc)), style="error", markup=False)
 
     async def _with_files(self, text: str) -> str:
@@ -402,12 +503,14 @@ class Repl:
     @contextlib.contextmanager
     def terminal_released(self) -> Iterator[None]:
         """Stop drawing and reading keys while a question is on screen."""
+        self._asking = True
         self._stop_watching()
         if self._renderer is not None:
             self._renderer.pause()
         try:
             yield
         finally:
+            self._asking = False
             if self._renderer is not None:
                 self._renderer.resume()
                 self._watch_keys()
@@ -440,6 +543,8 @@ class Repl:
             loaded.append(f"starting {starting} MCP server{'' if starting == 1 else 's'}")
         elif ready := sum(s.error is None for s in self.mcp.statuses()):
             loaded.append(f"{ready} MCP server{'' if ready == 1 else 's'}")
+        if active := sum(t.active for t in self.runner.store.list()):
+            loaded.append(f"{active} scheduled task{'' if active == 1 else 's'}")
         mode = self.agent.policy.mode
         state = "continued" if self.session.messages else "new"
         rows = [
@@ -521,6 +626,8 @@ class Repl:
         }
 
     async def show_home(self) -> None:
+        # Fast servers are ready before the logo has settled, and are still told about.
+        self._servers_promised = self.mcp.starting > 0
         await show_home(
             self.console, self.palette, self.glyphs, self.facts(), animate=self._animate
         )
@@ -600,11 +707,13 @@ class Repl:
         bar += [
             (plain, f"{self.context_label()}{dot}{self.provider.model}{dot}"),
             (f"class:bottom-toolbar.{style}", str(mode)),
-            (plain, f"{dot}{self.folder} "),
         ]
         if starting := self.mcp.starting:
             turn = spin(self.glyphs, time.monotonic())
             bar.append((f"{plain}.mode", f"{dot}{turn} starting {starting} MCP"))
+        if label := self._task_label():
+            bar.append((f"{plain}.mode" if self.runner.working else plain, f"{dot}{label}"))
+        bar.append((plain, f"{dot}{self.folder} "))  # last, because a long one is cut off
         return bar
 
     @property

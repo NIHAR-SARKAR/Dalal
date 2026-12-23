@@ -18,9 +18,11 @@ src/dalal/
   mcp/        manager.py adapter.py
   skills/     loader.py tool.py
   plugins/    api.py loader.py tools.py
+  scheduler/  when.py store.py permission.py runner.py tool.py
   recipes.py loading.py
   storage/    config.py project.py secrets.py keyfile.py unlock.py sessions.py
   cli/        app.py startup.py headless.py repl.py home.py prompts.py mentions.py render.py
+              scheduled.py schedule_view.py
               theme.py animations.py commands/
 tests/
 scripts/      install.sh install.ps1 build_binary.py build_manifests.py
@@ -174,6 +176,25 @@ for one and 100,000 for all. Only files inside the working folder, after links a
 from recipes and plugins cannot do this. Words that name no file are left alone. While typing, a
 list offers matching files, without folders such as `.git` and `node_modules`.
 
+## Scheduled tasks
+A task is a request, a plan, the tools it may use and a folder, in `schedule.db` in the user data
+folder, keys redacted. Plans are once, every so often, daily (on some days, every n weeks) or monthly.
+- `scheduler/when.py` reads the time from ordinary words without the model, so `/scheduler add` costs
+  no tokens. It says which part is missing and only that is asked. A time that has passed is refused.
+- The model has one small tool, `scheduler`, which only proposes. The front end completes the task and
+  the user confirms, in every mode, starting on Cancel. It is absent where nobody can confirm.
+- Tasks run while a chat or `dalal scheduler run` is open. Nothing is installed in the system. Several
+  open Dalals share the file, and a transaction gives each run to one of them. A task never overlaps
+  itself, and at most three run at once from one Dalal.
+- A run is its own hidden process, `dalal scheduler exec ID`, so it outlives the chat that started it.
+  It ends after 30 minutes. It starts only the MCP servers it may use, and saves its chat.
+- Nobody is there to approve, so `Chosen` answers instead: chosen tools run (`server__*` is all of a
+  server), others are not offered to the model or are refused, and so is any path outside the folder.
+  Untrusted project files are left out, as in `run`.
+- A run more than 90 seconds late is missed. In an open Dalal it is only told about. At the start, the
+  user is asked which missed tasks to run.
+- The last 20 results of a task are kept.
+
 ## Undo
 `/undo` puts back the files that the last turn changed with `write_file` and `edit_file`, byte for
 byte, and removes files and folders it made (`tools/undo.py`). It lists them and asks first, and asks
@@ -225,10 +246,11 @@ A name ending in .yaml or .yml is a path. `run` stops if a value is missing; the
 
 ## Package managers
 `scripts/build_manifests.py` writes a Homebrew formula (for your own tap) and winget manifests
-from a release's checksums. The release workflow attaches them. The license is MIT.
+from a release's checksums. The release workflow attaches them. It publishes Windows and Linux first
+and adds macOS and the formula in separate jobs, because GitHub often has no free Mac. The license is MIT.
 
 ## Commands
-Shell: `dalal`, `dalal session [list|resume|export]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
+Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
 `dalal configure`, `dalal mcp [add|list|remove]`, `dalal skills list`,
 `dalal recipe [list|show]`, `dalal plugins list`, `dalal info`, `dalal doctor`.
 `dalal configure` is a menu: model and provider, add, switch or remove MCP servers, chat settings.
@@ -236,7 +258,7 @@ It offers services by name (`cli/commands/services.py`); most are `openai_compat
 address. It can send a test message with a tool, and starts a new MCP server once before saving it.
 For MCP servers it stores the names of variables, never their values. `dalal mcp add` without
 arguments asks the same questions. The first `dalal` goes straight to choosing a model.
-Chat: /help /configure /profile /model /mode /tools /mcp /skills /recipe /resume /undo /compact /status /doctor
+Chat: /help /configure /profile /model /mode /tools /mcp /skills /recipe /resume /scheduler /undo /compact /status /doctor
 /clear /cls /theme /exit.
 `/configure` is the same menu inside a chat (`Setup.chat`), and changes apply to it at once. The user
 says whether each is for this chat only or also for new ones, and is told if the project's settings or
@@ -266,7 +288,10 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 - After a turn, its tokens in and out, without prices because these differ by contract
 - Approval panel with the exact command or diff: yes, no, always this session. It starts on no,
   so a stray Enter allows nothing
-- Status bar: context gauge (amber from 60%, red from 80%), model, mode, folder, servers starting
+- Status bar: context gauge (amber from 60%, red from 80%), model, mode, servers starting, the task
+  that runs or comes next, folder
+- Scheduler: a sweep over the next 24 hours lights up each run, and the rows flip into place in 0.9 s.
+  A small bar per task shows how close its next run is
 - `--no-anim`, `NO_COLOR`, no animation when piped, ASCII fallback
 
 ## Security

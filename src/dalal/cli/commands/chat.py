@@ -18,6 +18,7 @@ from dalal.cli.commands.configure import (
     switch_profile,
 )
 from dalal.cli.commands.doctor import Doctor
+from dalal.cli.commands.scheduler import OPTIONS
 from dalal.cli.commands.servers import manage_servers
 from dalal.cli.prompts import Cancelled, Choice, confirm, split_words
 from dalal.cli.render import safe_text
@@ -44,6 +45,7 @@ def builtin_commands() -> CommandRegistry:
     registry.add("mcp", "See, add, restart or switch MCP servers", _mcp)
     registry.add("skills", "List skills, or load one: /skills [name]", _skills)
     registry.add("recipe", "List recipes, or run one: /recipe [name] [key=value]", _recipe)
+    registry.add("scheduler", "Plan tasks for later, and see them", _scheduler, OPTIONS)
     registry.add("compact", "Summarise the conversation to free up space", _compact)
     registry.add("undo", "Put back the files that the last request changed", _undo)
     registry.add("doctor", "Look for problems with the setup", _doctor)
@@ -110,6 +112,10 @@ async def _help(repl: Repl, _: str) -> None:
 
 def _say(repl: Repl, text: str) -> None:
     repl.console.print(safe_text(text), style="muted", markup=False)
+
+
+async def _scheduler(repl: Repl, rest: str) -> None:
+    await repl.planner.command(rest)
 
 
 async def _configure(repl: Repl, _: str) -> None:

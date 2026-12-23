@@ -27,6 +27,7 @@ from dalal.plugins.loader import Plugins, load_plugins
 from dalal.plugins.tools import PluginTools
 from dalal.providers import ModelProvider, create_provider
 from dalal.recipes import RecipeFile, find_recipes
+from dalal.scheduler.store import TaskStore
 from dalal.skills.loader import Skill, find_skills, user_folders
 from dalal.skills.tool import SkillTools
 from dalal.storage import config as cfg
@@ -55,6 +56,10 @@ def config_path() -> Path:
 def saved_keys() -> SavedKeys:
     only_file = cfg.read_config(config_path()).get("key_storage") == "file"
     return SavedKeys(KeyringStore(), KeyFile(key_file_path()), only_file=only_file)
+
+
+def task_store(redact: Callable[[str], str] = lambda text: text) -> TaskStore:
+    return TaskStore(cfg.user_data_dir() / "schedule.db", redact=redact)
 
 
 def session_store(redact: Callable[[str], str] = lambda text: text) -> SessionStore:
@@ -257,6 +262,7 @@ async def prepare(
     keys: SecretStore | None = None,
     ask_key: Callable[[cfg.Settings], Awaitable[None]] | None = None,
     unlock: Callable[[cfg.Settings], Awaitable[None]] | None = None,
+    wants_server: Callable[[str], bool] = lambda name: True,
 ) -> Runtime:
     """With `background`, MCP servers go on starting after this returns.
 
@@ -341,6 +347,7 @@ async def prepare(
 
     from_project = set(project.config.get("extensions") or {})
     servers = await accept_servers(console, folder, settings, from_project, ask)
+    servers = {name: server for name, server in servers.items() if wants_server(name)}
     mcp = McpManager(folder, os.environ, on_secret=redact.add)
     try:
         if background:

@@ -30,6 +30,7 @@ from dalal.cli.commands.manage import (
     session_app,
     skills_app,
 )
+from dalal.cli.commands.schedule_app import scheduler_app
 from dalal.cli.commands.servers import add_server
 from dalal.cli.commands.setup import Setup
 from dalal.cli.headless import run_once
@@ -50,12 +51,15 @@ from dalal.cli.startup import (
     provider_maker,
     saved_keys,
     session_store,
+    task_store,
 )
 from dalal.cli.theme import pick_glyphs, pick_palette
 from dalal.core.context import Session
 from dalal.plugins.loader import Plugins, plugins_available
 from dalal.providers import prepare as prepare_provider
 from dalal.recipes import RecipeError, RecipeFile, pick_recipe
+from dalal.scheduler.store import ScheduleError
+from dalal.scheduler.tool import SchedulerTools
 from dalal.storage import config as cfg
 from dalal.storage.project import Project, read_project
 from dalal.storage.secrets import (
@@ -79,6 +83,7 @@ app.add_typer(mcp_app, name="mcp")
 app.add_typer(skills_app, name="skills")
 app.add_typer(recipe_app, name="recipe")
 app.add_typer(plugins_app, name="plugins")
+app.add_typer(scheduler_app, name="scheduler")
 
 ProviderOption = Annotated[
     str | None, typer.Option(help="anthropic, openai_compat, azure, bedrock or a plugin's.")
@@ -88,7 +93,7 @@ ModeOption = Annotated[str | None, typer.Option(help="auto, approve, smart or ch
 ThemeOption = Annotated[str | None, typer.Option(help="auto, dark or light.")]
 NoAnimOption = Annotated[bool, typer.Option("--no-anim", help="Turn animation off.")]
 
-_ERRORS = (cfg.ConfigError, SecretStoreError, SessionError, RecipeError)
+_ERRORS = (cfg.ConfigError, SecretStoreError, SessionError, RecipeError, ScheduleError)
 
 
 def main() -> None:
@@ -397,11 +402,12 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
         settings = runtime.settings
         commands = builtin_commands()
         add_plugin_commands(commands, plugins)
+        scheduler = SchedulerTools()
         repl = Repl(
             console=console,
             settings=settings,
             folder=runtime.folder,
-            tools=runtime.tools,
+            tools=[*runtime.tools, scheduler],
             commands=commands,
             make_provider=runtime.make_provider,
             system=runtime.system,
@@ -416,11 +422,14 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
             session=session,
             recipes=runtime.recipes,
             plugins=plugins,
+            tasks=task_store(runtime.redact),
         )
+        scheduler.arrange = repl.arrange
         try:
             prepare_provider(repl.provider)
             await repl.show_home()
             repl.show_resumed()
+            await repl.planner.offer_missed()
             await repl.run()
         finally:
             await repl.close()

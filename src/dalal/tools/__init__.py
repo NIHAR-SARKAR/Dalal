@@ -37,9 +37,9 @@ def builtin_tools(
 TOOL_NAMES = frozenset(
     {
         *("read_file", "write_file", "edit_file", "list_dir", "search", "shell"),
-        *("load_skill", "mcp_tools", "mcp_call"),
+        *("load_skill", "mcp_tools", "mcp_call", "scheduler"),
     }
 )
 """Names that plugins may not take."""
-UNDOABLE = TOOL_NAMES - {"shell", "mcp_call"}
+UNDOABLE = TOOL_NAMES - {"shell", "mcp_call", "scheduler"}
 """Tools that change nothing, or whose changes are in the undo log."""

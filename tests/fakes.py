@@ -209,7 +209,7 @@ class ScriptedPrompts:
     ) -> list[Any]:
         self.offered.append([c.label for c in choices])
         wanted = self._next(title)
-        return [c.value for c in choices if c.label in wanted]
+        return [c.value for c in choices if c.label in wanted or c.value in wanted]
 
     async def text(
         self,
