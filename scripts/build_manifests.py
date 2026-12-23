@@ -20,10 +20,7 @@ class Dalal < Formula
   license "MIT"
 
   on_macos do
-    on_arm do
-      url "{url}/dalal-macos-arm64"
-      sha256 "{macos_arm64}"
-    end
+    depends_on arch: :x86_64
     on_intel do
       url "{url}/dalal-macos-x64"
       sha256 "{macos_x64}"
@@ -130,7 +127,7 @@ def build(repo: str, tag: str, sums: str) -> dict[str, str]:
     if "windows_x64" in hashes:
         values["windows_x64"] = values["windows_x64"].upper()
         files = {f"{package}{part}.yaml": text.format(**values) for part, text in WINGET.items()}
-    if {"macos_arm64", "macos_x64", "linux_arm64", "linux_x64"} <= set(hashes):
+    if {"macos_x64", "linux_arm64", "linux_x64"} <= set(hashes):
         files["dalal.rb"] = FORMULA.format(**values)
     return files
 

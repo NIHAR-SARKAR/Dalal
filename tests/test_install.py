@@ -32,7 +32,7 @@ def install(
         (tools / name).chmod(0o755)
     (tmp_path / "bin").mkdir()
     sums = []
-    for name in ("linux-x64", "linux-arm64", "macos-x64", "macos-arm64"):
+    for name in ("linux-x64", "linux-arm64", "macos-x64"):
         (release / f"dalal-{name}").write_text(f"#!/bin/sh\necho {name}\n")
         digest = hashlib.sha256((release / f"dalal-{name}").read_bytes()).hexdigest()
         sums.append(f"{digest}  dalal-{name}\n")
@@ -55,7 +55,6 @@ def install(
         ("Linux", "x86_64", "linux-x64"),
         ("Linux", "aarch64", "linux-arm64"),
         ("Linux", "arm64", "linux-arm64"),
-        ("Darwin", "arm64", "macos-arm64"),
         ("Darwin", "x86_64", "macos-x64"),
     ],
 )
@@ -74,13 +73,15 @@ def test_the_right_program_is_installed(
         ("armv7l", "32", "GNU/Linux", "64-bit"),
         ("aarch64", "32", "GNU/Linux", "64-bit"),  # 64-bit kernel, as on older Raspberry Pi OS
         ("aarch64", "64", "Android", "Android"),
+        ("arm64", "64", "Darwin", "uv tool install"),
         ("riscv64", "64", "GNU/Linux", "no build for riscv64"),
     ],
 )
 def test_other_computers_get_a_clear_answer(
     tmp_path: Path, cpu: str, bits: str, kind: str, problem: str
 ) -> None:
-    done = install(tmp_path, "Linux", cpu, bits=bits, kind=kind)
+    system = "Darwin" if kind == "Darwin" else "Linux"
+    done = install(tmp_path, system, cpu, bits=bits, kind=kind)
     assert done.returncode == 1 and problem in done.stderr
     assert not list((tmp_path / "bin").iterdir())
 

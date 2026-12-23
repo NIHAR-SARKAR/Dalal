@@ -248,7 +248,7 @@ A name ending in .yaml or .yml is a path. `run` stops if a value is missing; the
 `scripts/build_manifests.py` writes a Homebrew formula (for your own tap) and winget manifests
 from the checksums of the programs. The release workflow tests, builds and publishes each platform by
 itself (`platform.yml`), each program with its own `.sha256`, so one that fails or waits stops no other.
-The release is hidden until it has a program. The formula comes last, because it names four programs. The license is MIT.
+The release is hidden until it has a program. The formula comes last, because it names three programs. There is no build for Macs with an ARM processor. The license is MIT.
 
 ## Commands
 Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,

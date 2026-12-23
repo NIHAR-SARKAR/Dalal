@@ -25,8 +25,12 @@ main() {
     armv*) fail "Dalal needs a 64-bit system, and this one is 32-bit ($(uname -m))" ;;
     *) fail "no build for $(uname -m)" ;;
     esac
+    if [ "$system-$cpu" = macos-arm64 ]; then
+        fail "no build for this Mac. Install it with uv: uv tool install git+https://github.com/$REPO"
+    fi
     if [ "$system" = linux ]; then
-        [ "$(uname -o 2>/dev/null)" != Android ] || fail "no build for Android"
+        [ "$(uname -o 2>/dev/null)" != Android ] ||
+            fail "no build for Android itself. In Termux, run this inside a Linux system, such as Kali or Ubuntu"
         # A Raspberry Pi can have a 64-bit kernel with a 32-bit system on top.
         [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 64 ] ||
             fail "Dalal needs a 64-bit system, and this one is 32-bit"

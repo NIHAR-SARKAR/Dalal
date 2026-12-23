@@ -47,10 +47,7 @@ jobs:
           - name: Linux ARM
             test-on: ubuntu-24.04-arm
             build-on: ubuntu-22.04-arm
-          - name: macOS ARM
-            test-on: macos-latest
-            build-on: macos-latest
-          - name: macOS Intel
+          - name: macOS
             test-on: macos-15-intel
             build-on: macos-15-intel
     name: ${{ matrix.name }}

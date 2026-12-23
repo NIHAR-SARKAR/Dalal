@@ -11,10 +11,10 @@ current folder, and asks before it changes anything. You can extend it with MCP 
 recipes and plugins. All three phases of `docs/SPEC.md` are built.
 
 ## Install it
-These download the latest release and check its checksum. There are programs for Windows, and for macOS
-and Linux on both Intel or AMD (x64) and ARM. Linux on ARM, such as a Raspberry Pi, must be a 64-bit
-system with glibc 2.35 or newer: Raspberry Pi OS 12, Ubuntu 22.04 or Debian 12. Windows on ARM runs
-the x64 program.
+These download the latest release and check its checksum. There are programs for Windows,
+Linux (x64 and ARM) and Macs with an Intel processor. Linux on ARM, such as a Raspberry Pi, must be a
+64-bit system with glibc 2.35 or newer: Raspberry Pi OS 12, Ubuntu 22.04 or Debian 12. Windows on ARM
+runs the x64 program. On other Macs, use `uv` as shown below.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh    # Linux, macOS
@@ -26,6 +26,12 @@ With [uv](https://docs.astral.sh/uv/) and Git you need no release. This installs
 ```
 uv tool install git+https://github.com/NIHAR-SARKAR/Dalal
 ```
+
+**On an Android phone,** install Kali, Ubuntu or Debian in Termux, open it, and use the first command
+above. Do not use `uv` there: it stops with "failed to copy file ... No such file or directory",
+because Android does not allow hard links and Termux can only imitate them. The program needs none.
+If `dalal` is not found afterwards, run `export PATH="$HOME/.local/bin:$PATH"`, and add that line to
+`~/.bashrc` or `~/.zshrc`. Tasks and chats stop when Android closes Termux.
 
 ## Run it from source
 ```
@@ -374,14 +380,13 @@ asks questions: it refuses anything that needs approval unless you pass `--mode 
 
 ## Release it
 1. Set the same version in `pyproject.toml` and `src/dalal/__init__.py`. A test compares them.
-2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.4.0.md`.
-3. Push a tag such as `v0.4.0`. It must start with `v` and match the version. The
+2. Write the release notes in `docs/releases/TAG.md`, such as `docs/releases/v0.4.1.md`.
+3. Push a tag such as `v0.4.1`. It must start with `v` and match the version. The
    release workflow then tests, builds and publishes each system by itself: Windows, Linux x64, Linux
-   ARM, macOS ARM and macOS Intel. If one fails or waits, the others are published anyway. Open the
-   run under "Actions" and choose "Re-run failed jobs" to add the missing one later. The winget files
-   come with Windows, and the Homebrew formula when all Linux and macOS programs are there. GitHub
-   often has few free Macs, so macOS can take hours. Until a system is published, its install command
-   says that the program is missing.
+   ARM and macOS on Intel. If one fails or waits, the others are published anyway. Open the run under
+   "Actions" and choose "Re-run failed jobs" to add the missing one later. The winget files come with
+   Windows, and the Homebrew formula when all Linux and macOS programs are there. Until a system is
+   published, its install command says that the program is missing.
 4. Homebrew: copy `dalal.rb` from the release to `Formula/` in a repository of yours called
    `homebrew-tap`. People then run `brew install NIHAR-SARKAR/tap/dalal`.
 5. winget: put the three `.yaml` files in a folder, run `winget validate FOLDER`, and send them to
