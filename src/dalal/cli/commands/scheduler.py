@@ -523,7 +523,8 @@ class Planner:
         )
 
     def _free_name(self, text: str) -> str:
-        words = re.findall(r"\w+", text)
+        # Of a path only the last part, so that a name says more than a drive and a folder.
+        words = re.findall(r"\w+", re.sub(r"\S*[\\/](?=\w)", "", text))
         useful = [w for w in words if w.lower() not in _FILLERS] or words or ["task"]
         base = "-".join(useful[:3]).lower()[: MAX_NAME - 4].strip("-_") or "task"
         name, number = base, 2

@@ -24,6 +24,7 @@ src/dalal/
   cli/        app.py startup.py headless.py repl.py home.py prompts.py mentions.py render.py
               scheduled.py schedule_view.py
               theme.py animations.py commands/
+assets/       dalal-logo.png and the pictures in README
 tests/
 scripts/      install.sh install.ps1 build_binary.py build_manifests.py
 examples/     dalal-hello/ (a plugin package)

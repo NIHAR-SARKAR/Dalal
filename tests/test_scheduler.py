@@ -303,6 +303,17 @@ async def test_what_is_missing_is_asked_for(
     assert len(store.list()) == 1 and store.list()[0].request == "look"
 
 
+async def test_names_come_from_the_request(store: TaskStore) -> None:
+    for request, name in (
+        (r"list D:\PUBLIC\app\releases with the server", "list-releases-with"),
+        ("check src/app.py", "check-app-py"),
+        ("read /", "read"),
+        ("!!!", "task"),
+    ):
+        await Desk(store, [], "y").type(f"add every day at 9 {request}")
+        assert name in {t.name for t in store.list()}
+
+
 async def test_changing_a_draft(store: TaskStore) -> None:
     answers = [
         "Change when", "Every day", "9", "Change what it does", "sing", "Change its name", "song",

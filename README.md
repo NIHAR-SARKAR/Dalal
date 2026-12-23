@@ -1,4 +1,13 @@
-# Dalal(agent)
+<p align="center">
+  <img src="assets/dalal-logo.png" width="140" alt="The Dalal logo: a green arrow in the shape of a D, with a terminal prompt">
+</p>
+
+<h1 align="center">Dalal(agent)</h1>
+
+<p align="center">An AI agent for your terminal, which asks before it acts.</p>
+
+
+
 
 > **Why "Dalal"?** *Dalal* (दलाल) is the Hindi word for an agent: the person who knows a guy, who knows
 > a guy, who can get it done by Tuesday. Ours works the same way, only the guys are language models and
@@ -6,9 +15,17 @@
 > Unlike the traditional kind, it asks before it changes anything, writes down everything it did, and
 > has never once said "trust me, my friend, special price". Its commission is paid in tokens.
 
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Dalal asks before it uses a tool of an MCP server, answers, then runs a scheduled task and shows all tasks">
+</p>
+
 A console AI agent in Python. It reads and edits files, searches and runs commands in the
 current folder, and asks before it changes anything. You can extend it with MCP servers, skills,
 recipes and plugins. All three phases of `docs/SPEC.md` are built.
+
+The pictures show the real program with a real model, Mistral-Large-3 on Azure, and an MCP server called
+valet.
 
 ## Install it
 These download the latest release and check its checksum. There are programs for Windows,
@@ -67,6 +84,10 @@ The first `dalal` asks for a model, then opens the chat. Later starts go straigh
 begins with the model, the folder, the chat's id, the mode and what is loaded. MCP servers start in
 the background, so you can type at once: the first message waits for them, and a line says when
 they are ready.
+
+![The first start asks which service runs your model](assets/setup.png)
+
+![The start of a chat, with the model, the folder and the mode](assets/home.png)
 
 The bar at the bottom shows how full the model's context is, then the model, the mode and the
 folder. The gauge turns amber at 60% and red at 80%, when Dalal summarises the chat to make room.
@@ -132,6 +153,8 @@ checks the key, the address, the model and each MCP server, and says how to fix 
 asks before it sends a test message.
 
 ## Permissions
+![Dalal shows the exact change and asks. The answer starts on No](assets/approval.png)
+
 Before Dalal writes a file or runs a command, it shows the exact change or command and asks:
 
 - **Yes** allows it once.
@@ -172,6 +195,8 @@ To keep keys encrypted on Linux without a desktop, install a keyring instead (`s
 password once after each restart.
 
 ## Set it up
+![The setup menu, opened inside a chat with /configure](assets/configure.png)
+
 `dalal configure`, or `/configure` in a chat, opens a menu:
 
 - **Model and provider:** choose a service, enter its key, and pick a model from its list. Each one
@@ -230,6 +255,8 @@ the key.
 The model has to be able to use tools. Models for images, speech or embeddings do not work here.
 
 ## Add tools and instructions
+![An MCP server lists a folder, after Dalal has asked](assets/mcp.png)
+
 **MCP servers.** The easy way is `dalal configure`, or `dalal mcp add` with nothing after it. Choose a
 command on this computer (such as `npx`, `uvx` or `docker`) or a remote address, then give it a name
 and a timeout. Dalal starts the server once, shows the tools it found, and saves it. If it fails you
@@ -291,6 +318,10 @@ to send the report". The model then fills in the task, and you still confirm it.
 | `/scheduler log NAME` | shows its last answers |
 
 Part of a name is enough. Without a name, you choose from a list.
+
+![A new task, with its next run and the tools it may use](assets/task.png)
+
+![The answer of a task, and all tasks with the next 24 hours](assets/scheduler.png)
 
 **When tasks run.** Tasks run while a Dalal chat is open, in any folder. To run them without a chat,
 leave `dalal scheduler run` open in a terminal. Nothing is installed in Windows or Linux, so no task
