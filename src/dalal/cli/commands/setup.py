@@ -1,0 +1,130 @@
+"""What every step of the setup works with, in `dalal configure` and inside a chat."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from rich.console import Console
+from rich.text import Text
+
+from dalal.cli.animations import busy
+from dalal.cli.prompts import Choice, Prompts
+from dalal.cli.render import safe_text
+from dalal.cli.theme import Glyphs, Palette
+from dalal.core.ports import ToolSpec
+from dalal.mcp.manager import ServerStatus
+from dalal.providers import ModelProvider
+from dalal.storage.config import ServerConfig, Settings, merge, read_config, save_user_config
+from dalal.storage.secrets import SecretStore
+
+MakeProvider = Callable[..., ModelProvider]
+
+
+class Servers(Protocol):
+    """The MCP servers of a chat, which start in the background."""
+
+    known: dict[str, ServerConfig]
+
+    @property
+    def starting(self) -> int: ...
+    async def wait(self) -> None: ...
+    def statuses(self) -> list[ServerStatus]: ...
+    async def tools_of(self, name: str) -> list[ToolSpec]: ...
+    def set_details(self, name: str, when: Literal["always", "on_demand"]) -> None: ...
+
+
+class Chat(Protocol):
+    """The open chat, when setup runs inside one. Changes made here apply to it at once."""
+
+    @property
+    def settings(self) -> Settings: ...
+    @property
+    def palette(self) -> Palette: ...
+    @property
+    def mcp(self) -> Servers: ...
+    @property
+    def has_history(self) -> bool: ...
+    async def use(self, changes: Mapping[str, Any]) -> None:
+        """Change settings. Raises ConfigError, and then changes nothing."""
+        ...
+
+    def forget_reasoning(self) -> None:
+        """For a new key: what the model keeps to itself is tied to the account."""
+        ...
+
+    async def start_server(self, name: str, config: ServerConfig) -> ServerStatus: ...
+    async def stop_server(self, name: str, *, forget: bool = False) -> None: ...
+
+
+@dataclass
+class Setup:
+    console: Console
+    palette: Palette
+    glyphs: Glyphs
+    prompts: Prompts
+    animate: bool
+    config_path: Path
+    env: Mapping[str, str]
+    store: SecretStore
+    make_provider: MakeProvider
+    chat: Chat | None = None
+    layers: Sequence[tuple[str, Mapping[str, Any]]] = ()
+    """Settings that win over the user's own, such as the project's, each with a name."""
+
+    def note(self, text: str, style: str = "muted", glyph: str | None = None) -> None:
+        line = Text("  ")
+        line.append(f"{glyph or self.glyphs.dot} ", style)
+        line.append(safe_text(text, strip_colours=True), style)
+        self.console.print(line)
+
+    def busy(self, label: str) -> contextlib.AbstractContextManager[None]:
+        return busy(self.console, self.palette, self.glyphs, label, animate=self.animate)
+
+    def current(self) -> Settings:
+        """What is in use now: the chat's settings, or else the saved ones."""
+        return self.chat.settings if self.chat else merge(read_config(self.config_path))
+
+    async def ask_scope(self, help: str = "") -> bool:
+        """Whether a change is also for new chats. Outside a chat it always is."""
+        if self.chat is None:
+            return True
+        choices = [Choice(False, "This chat only"), Choice(True, "This chat and new ones")]
+        return await self.prompts.select("Use it for", choices, help=help)
+
+    async def save(self, changes: Mapping[str, Any], what: str) -> None:
+        """Change settings. In a chat they apply at once, and the user says for how long."""
+        always = await self.ask_scope()
+        if self.chat is not None:
+            await self.chat.use(changes)
+            self.palette = self.chat.palette
+        if always:
+            save_user_config(self.config_path, changes)
+        if self.chat is None:
+            message = f"Saved. {what}."
+        else:
+            message = f"{what}, {'here and in new chats' if always else 'for this chat'}."
+        self.note(message, "primary", self.glyphs.tick)
+        if always:
+            self._warn_overridden(changes)
+
+    def _warn_overridden(self, changes: Mapping[str, Any]) -> None:
+        for name, layer in self.layers:
+            keys = [
+                k
+                for k, v in changes.items()
+                if layer.get(k) is not None and str(layer[k]) != str(v)
+            ]
+            if keys:
+                self.note(
+                    f"{name} also sets {' and '.join(keys)}, and that wins in new chats here.",
+                    "warning",
+                )
+
+    @property
+    def project_servers(self) -> set[str]:
+        """Names defined by the project, which win over the user's own."""
+        return {name for _, layer in self.layers for name in layer.get("extensions") or {}}
