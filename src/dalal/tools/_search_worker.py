@@ -27,6 +27,7 @@ def main() -> None:
     pattern = re.compile(options["pattern"], re.IGNORECASE if options["ignore_case"] else 0)
     root, base = options["root"], options["base"]
     left = options["max_matches"]
+    private = _identity(options["private"])
     for path in _files(root):
         shown = os.path.relpath(path, base).replace(os.sep, "/")
         glob = options["glob"]
@@ -34,6 +35,8 @@ def main() -> None:
             fnmatch.fnmatch(shown, glob) or fnmatch.fnmatch(os.path.basename(path), glob)
         ):
             continue
+        if private is not None and _identity(path) == private:
+            continue  # the user's API keys
         for number, line in _lines(path):
             if pattern.search(line):
                 if left == 0:
@@ -41,6 +44,15 @@ def main() -> None:
                     return
                 left -= 1
                 print(f"{shown}:{number}: {line[:MAX_LINE]}", flush=True)
+
+
+def _identity(path: str) -> tuple[int, int] | None:
+    """The same for every name and spelling of one file."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _files(root: str) -> Iterator[str]:

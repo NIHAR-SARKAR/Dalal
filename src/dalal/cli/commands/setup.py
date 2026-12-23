@@ -19,6 +19,7 @@ from dalal.core.ports import ToolSpec
 from dalal.mcp.manager import ServerStatus
 from dalal.providers import ModelProvider
 from dalal.storage.config import ServerConfig, Settings, merge, read_config, save_user_config
+from dalal.storage.keyfile import NAME, KeyFile
 from dalal.storage.secrets import SecretStore
 
 MakeProvider = Callable[..., ModelProvider]
@@ -74,6 +75,16 @@ class Setup:
     chat: Chat | None = None
     layers: Sequence[tuple[str, Mapping[str, Any]]] = ()
     """Settings that win over the user's own, such as the project's, each with a name."""
+
+    @property
+    def key_file(self) -> KeyFile:
+        """For keys where the system has no keyring."""
+        return KeyFile(self.config_path.with_name(NAME))
+
+    @property
+    def keys_in_file(self) -> bool:
+        """The user wants the file even where there is a keyring."""
+        return read_config(self.config_path).get("key_storage") == "file"
 
     def note(self, text: str, style: str = "muted", glyph: str | None = None) -> None:
         line = Text("  ")

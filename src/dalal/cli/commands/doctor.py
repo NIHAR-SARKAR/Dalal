@@ -21,6 +21,7 @@ from rich.text import Text
 
 from dalal import __version__
 from dalal.cli.commands.configure import try_model
+from dalal.cli.commands.keyring import open_system_keyring
 from dalal.cli.commands.services import service_name
 from dalal.cli.commands.setup import Setup
 from dalal.cli.prompts import Cancelled, confirm
@@ -29,7 +30,13 @@ from dalal.core.ports import ProviderError
 from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.providers import ModelProvider
 from dalal.storage.config import ServerConfig, Settings, StdioServer
-from dalal.storage.secrets import Redactor, SecretStoreError, find_api_key, key_env_name
+from dalal.storage.secrets import (
+    Redactor,
+    SecretStoreError,
+    find_api_key,
+    key_account,
+    key_env_name,
+)
 from dalal.storage.sessions import SessionError, SessionStore
 
 _CONNECT_SECONDS = 10
@@ -128,6 +135,8 @@ class Doctor:
         self._report(Check("model", "ok", f"{settings.model} on {service_name(settings)}"))
 
         name = key_env_name(settings)
+        if self._ask and not (name and setup.env.get(name, "").strip()):
+            await open_system_keyring(setup, settings, create=False)
         try:
             key = find_api_key(settings, setup.env, setup.store)
         except SecretStoreError as exc:
@@ -135,7 +144,11 @@ class Doctor:
             return False
         self._redact.add(key)
         if key:
-            place = name if name and setup.env.get(name, "").strip() else "the system keyring"
+            place = "the system keyring"
+            if name and setup.env.get(name, "").strip():
+                place = name
+            elif setup.key_file.has(key_account(settings)):
+                place = f"{setup.key_file.path}, which is not encrypted"
             self._report(Check("API key", "ok", f"found in {place}"))
         elif settings.key_optional:
             self._report(Check("API key", "ok", "none, so your AWS credentials are used"))

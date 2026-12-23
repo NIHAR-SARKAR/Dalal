@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import typer
 from rich.console import Console
@@ -28,11 +30,14 @@ from dalal.recipes import RecipeFile, find_recipes
 from dalal.skills.loader import Skill, find_skills, user_folders
 from dalal.skills.tool import SkillTools
 from dalal.storage import config as cfg
+from dalal.storage.keyfile import KeyFile, key_file_path
 from dalal.storage.project import Project, read_project, read_user_context
 from dalal.storage.secrets import (
     KeyringStore,
     Redactor,
+    SavedKeys,
     SecretStore,
+    SecretStoreError,
     find_api_key,
     key_env_name,
     secret_env_names,
@@ -45,6 +50,11 @@ from dalal.tools.undo import UndoLog
 
 def config_path() -> Path:
     return cfg.user_config_dir() / "config.yaml"
+
+
+def saved_keys() -> SavedKeys:
+    only_file = cfg.read_config(config_path()).get("key_storage") == "file"
+    return SavedKeys(KeyringStore(), KeyFile(key_file_path()), only_file=only_file)
 
 
 def session_store(redact: Callable[[str], str] = lambda text: text) -> SessionStore:
@@ -207,6 +217,9 @@ def describe_server(server: cfg.ServerConfig) -> str:
 
 # --- putting it together ---
 
+_LOCAL = {"localhost", "127.0.0.1", "::1"}
+"""Servers here seldom need a key, so nobody is asked to open a keyring for them."""
+
 
 @dataclass
 class Runtime:
@@ -242,9 +255,14 @@ async def prepare(
     configure: Callable[[], Awaitable[None]] | None = None,
     background: bool = False,
     keys: SecretStore | None = None,
+    ask_key: Callable[[cfg.Settings], Awaitable[None]] | None = None,
+    unlock: Callable[[cfg.Settings], Awaitable[None]] | None = None,
 ) -> Runtime:
-    """With `background`, MCP servers go on starting after this returns."""
-    store = keys or KeyringStore()
+    """With `background`, MCP servers go on starting after this returns.
+
+    `ask_key` asks for a missing key and puts it in `keys`. `unlock` opens the system's keyring.
+    """
+    store = keys or saved_keys()
     folder = Path.cwd().resolve()
     project = await accept_project(console, folder, ask)
     settings = merge_settings(project.config, flags)
@@ -257,18 +275,22 @@ async def prepare(
     settings.check_provider()
 
     redact = Redactor()
+    with contextlib.suppress(SecretStoreError):  # told below, if a key from it is needed
+        for secret in KeyFile(key_file_path()).read().values():
+            redact.add(secret)
     hidden: set[str] = set()
     for profile in cfg.read_profiles(config_path()).values():
         hidden |= secret_env_names(profile)
 
     def key_for(current: cfg.Settings) -> str | None:
-        api_key = find_api_key(current, os.environ, store)
-        if (
-            api_key is None
-            and key_env_name(current)
-            and current.is_official_server
-            and not current.key_optional
-        ):
+        needed = key_env_name(current) and current.is_official_server and not current.key_optional
+        try:
+            api_key = find_api_key(current, os.environ, store)
+        except SecretStoreError:
+            if needed:
+                raise
+            api_key = None  # a model on this computer works without the keyring
+        if api_key is None and needed:
             raise cfg.ConfigError(
                 f"No API key found. Run `dalal configure` or set {key_env_name(current)}."
             )
@@ -276,6 +298,19 @@ async def prepare(
         hidden.update(secret_env_names(current))
         return api_key
 
+    variable = key_env_name(settings)
+    has_variable = bool(variable and os.environ.get(variable, "").strip())
+    local = urlsplit(settings.effective_base_url).hostname in _LOCAL
+    if unlock is not None and not has_variable and not local:
+        await unlock(settings)
+    if ask_key is not None and variable and not settings.key_optional:
+        try:
+            found = find_api_key(settings, os.environ, store)
+        except SecretStoreError as exc:
+            warn(console, str(exc))
+            found = None
+        if not found:
+            await ask_key(settings)
     key_for(settings)  # before servers start, so that a missing key shows at once
 
     def make_provider(current: cfg.Settings) -> ModelProvider:

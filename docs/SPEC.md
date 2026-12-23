@@ -19,7 +19,7 @@ src/dalal/
   skills/     loader.py tool.py
   plugins/    api.py loader.py tools.py
   recipes.py loading.py
-  storage/    config.py project.py secrets.py sessions.py
+  storage/    config.py project.py secrets.py keyfile.py unlock.py sessions.py
   cli/        app.py startup.py headless.py repl.py home.py prompts.py mentions.py render.py
               theme.py animations.py commands/
 tests/
@@ -129,7 +129,15 @@ extensions:
     url: https://example.com/mcp
     headers: {Authorization: "Bearer ${DOCS_TOKEN}"}
 ```
-API keys: environment variable first, then keyring. Never a file. Keyring entries include the
+API keys: environment variable first, then keyring. Where no keyring takes a key, the user is asked
+once whether to save it in `<config>/secrets.yaml` (`storage/keyfile.py`): plain text, mode 0600, one
+line per server. After a no, it is kept until Dalal closes. `key_storage: file`, only in the user's own
+config, always uses that file. A key is in one place only: saving it in the keyring removes it from
+the file, so the file is read first and needs no keyring password. The file tools, search and `@`
+refuse the file under any name, and all keys in it are redacted. Shell commands could still read it.
+Keys are never put in `config.yaml` or a project. If a chat finds no key it asks. On Linux without a desktop nothing
+opens the GNOME keyring, so the terminal asks for its password and passes it to
+`gnome-keyring-daemon --unlock` (`storage/unlock.py`). Without a terminal, a locked keyring is an error. Keyring entries include the
 server address, and the usual variables (such as `ANTHROPIC_API_KEY`) apply only to the
 official servers (for Azure and AWS, their host names over https), so a changed `base_url` never receives another server's key.
 

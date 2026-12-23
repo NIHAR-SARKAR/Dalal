@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+from dalal.cli.commands.keyring import keep_key, open_system_keyring
 from dalal.cli.commands.servers import add_server, remove_server, toggle_servers
 from dalal.cli.commands.services import CUSTOM, Service, current_service, service_name, services
 from dalal.cli.commands.setup import Setup
@@ -30,6 +31,7 @@ from dalal.storage.secrets import (
     find_api_key,
     key_account,
     key_env_name,
+    no_keyring,
 )
 
 _REGION = re.compile(r"[a-z]{2,8}(?:-[a-z0-9]+)+-\d+")
@@ -251,6 +253,7 @@ async def _get_key(setup: Setup, service: Service, changes: dict[str, Any]) -> s
         setup.note(f"Using the API key in {name}.", glyph=setup.glyphs.tick)
         return setup.env[name].strip()
 
+    await open_system_keyring(setup, settings, create=False)
     try:
         existing = find_api_key(settings, setup.env, setup.store)
     except SecretStoreError as exc:
@@ -265,7 +268,7 @@ async def _get_key(setup: Setup, service: Service, changes: dict[str, Any]) -> s
         placeholder = "" if required else "none"
     typed = await setup.prompts.text(
         "API key",
-        help="It goes to your system's keyring, never to a file.",
+        help=_key_help(setup),
         placeholder=placeholder,
         hidden=True,
         check=lambda answer: "This service needs a key." if required and not answer else None,
@@ -275,16 +278,45 @@ async def _get_key(setup: Setup, service: Service, changes: dict[str, Any]) -> s
     changes["api_key_env"] = None
     if setup.chat is not None:
         setup.chat.forget_reasoning()
-    try:
-        setup.store.set(key_account(settings), typed)
-    except SecretStoreError as exc:
-        # Never fall back to writing the key to a file.
+    if not await keep_key(setup, settings, typed):
         if key_env_name(merge(changes)) is None:
             changes["api_key_env"] = name = service.key_env or "DALAL_API_KEY"
-        setup.note(
-            f"{exc}, so the key was not saved. Set {name} before you start dalal.", "warning"
-        )
+        _say_not_kept(setup, name)
     return typed
+
+
+def _key_help(setup: Setup) -> str:
+    if setup.keys_in_file or (setup.key_file.exists() and not setup.store.available()):
+        return f"It goes to {setup.key_file.path}, which only your account can read."
+    if setup.store.available():
+        return "It goes to your system's keyring, encrypted."
+    return "This system has no keyring. Next you can choose to save the key in a file."
+
+
+def _say_not_kept(setup: Setup, name: str | None) -> None:
+    setup.note("The key works only until you leave Dalal.", "warning")
+    setup.note(no_keyring(name or ""))
+
+
+async def ask_missing_key(setup: Setup, settings: Settings) -> None:
+    """Ask for the key of a model that was set up before. Esc leaves it missing."""
+    setup.note(f"No API key was found for {service_name(settings)}.", "warning")
+    try:
+        typed = await setup.prompts.text(
+            "API key",
+            help=_key_help(setup),
+            hidden=True,
+            placeholder="" if settings.is_official_server else "none",
+            check=lambda answer: (
+                None if answer or not settings.is_official_server else "This service needs a key."
+            ),
+        )
+    except Cancelled:
+        return
+    if not typed:
+        return
+    if not await keep_key(setup, settings, typed):
+        _say_not_kept(setup, key_env_name(settings))
 
 
 async def _list_models(setup: Setup, service: Service, client: ModelProvider) -> list[ModelInfo]:

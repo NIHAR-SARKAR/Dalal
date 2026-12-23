@@ -136,8 +136,25 @@ The mode decides what is asked about. Change it with `/mode`, or for good in `da
 
 In `auto`, shell commands can reach anything your account can. Use it only where that is fine.
 
-Keys come from the environment (the variables below, or the one named by `api_key_env`), then the
-system keyring. They are never written to a file, and commands the agent runs do not see them.
+## Where your API keys are kept
+Dalal looks in this order: the environment (the variables below, or the one named by `api_key_env`),
+then where it saved the key you typed.
+
+- **Windows, macOS and Linux with a desktop:** in the system's keyring, encrypted.
+- **Linux without a keyring** (WSL, servers, containers): Dalal asks once whether to save the key in
+  `~/.config/dalal/secrets.yaml`. Only your account can read that file, but it is **not encrypted**,
+  so do not share or commit it. If you say no, the key is forgotten when you leave Dalal.
+
+To use the file even where there is a keyring, add `key_storage: file` to your own `config.yaml`.
+To remove a key from the file, delete its line.
+
+The agent's file tools refuse to open `secrets.yaml`, and known keys are hidden from what the agent
+sees. Commands it runs do not get your keys as variables, but a command can read any file that you
+can, so look at a command before you allow it.
+
+To keep keys encrypted on Linux without a desktop, install a keyring instead (`sudo apt install
+--no-install-recommends gnome-keyring`) and enter the key again. Dalal then asks for the keyring's
+password once after each restart.
 
 ## Set it up
 `dalal configure`, or `/configure` in a chat, opens a menu:

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from dalal.core.ports import ToolInputError
+from dalal.storage.keyfile import is_key_file
 
 
 class Workspace:
@@ -25,9 +26,12 @@ class Workspace:
         try:
             if raw.startswith("~"):
                 path = path.expanduser()
-            return (self.root / path).resolve()
+            found = (self.root / path).resolve()
         except (OSError, RuntimeError) as exc:
             raise ToolInputError(f"cannot resolve {raw!r}: {exc}") from exc
+        if is_key_file(found):
+            raise ToolInputError("this file holds API keys, so Dalal does not open it")
+        return found
 
     def is_inside(self, path: Path) -> bool:
         return path.is_relative_to(self.root)

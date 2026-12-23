@@ -144,6 +144,9 @@ class Settings(Profile):
     disabled_plugins: list[str] = Field(default_factory=list)
     """Read only from the user's own config: a project cannot turn plugins on or off."""
 
+    key_storage: Literal["auto", "file"] = "auto"
+    """Where typed keys go. Read only from the user's own config. `file` never uses a keyring."""
+
     @field_validator("extensions")
     @classmethod
     def _check_names(cls, value: dict[str, ServerConfig]) -> dict[str, ServerConfig]:

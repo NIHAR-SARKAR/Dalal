@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import Field
 
 from dalal.core.ports import Preview, Risk, ToolInputError, ToolResult
+from dalal.storage.keyfile import key_file_path
 from dalal.tools.process import run_process
 from dalal.tools.registry import Tool, ToolArgs
 
@@ -63,6 +64,7 @@ class Search(Tool[SearchArgs]):
             "root": str(root),
             "base": str(self.workspace.root if self.workspace.is_inside(root) else root),
             "max_matches": MAX_MATCHES,
+            "private": str(key_file_path()),
         }
         result = await run_process(
             worker_argv(),

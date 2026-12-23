@@ -22,6 +22,9 @@ class MemoryStore:
     def set(self, account: str, secret: str) -> None:
         self.entries[account] = secret
 
+    def available(self) -> bool:
+        return True
+
 
 def test_precedence() -> None:
     settings = cfg.merge(

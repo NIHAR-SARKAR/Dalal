@@ -19,7 +19,12 @@ from dalal.cli.theme import DARK, UNICODE
 from dalal.core.messages import Message
 from dalal.core.ports import ModelInfo, ProviderCompleted, ProviderError, ProviderEvent, StopReason
 from dalal.storage import config as cfg
-from dalal.storage.secrets import SecretStoreError
+from dalal.storage.config import merge
+from dalal.storage.secrets import (
+    SecretStoreError,
+    SessionKeys,
+    find_api_key,
+)
 from tests.fakes import ScriptedPrompts
 from tests.test_cli_render import make_console, output
 from tests.test_storage import MemoryStore
@@ -31,6 +36,9 @@ class NoKeyring(MemoryStore):
     def set(self, account: str, secret: str) -> None:
         raise SecretStoreError("This system has no keyring")
 
+    def available(self) -> bool:
+        return False
+
 
 class Rig:
     def __init__(
@@ -38,7 +46,7 @@ class Rig:
         path: Path,
         *answers: Any,
         models: list[ModelInfo] | None = None,
-        store: MemoryStore | None = None,
+        store: Any = None,
         env: Mapping[str, str] | None = None,
         failure: str = "",
         **saved: Any,
@@ -47,7 +55,7 @@ class Rig:
         if saved:
             cfg.save_user_config(self.path, saved)
         self.prompts = ScriptedPrompts(*answers)
-        self.store = store or MemoryStore()
+        self.store: Any = store or MemoryStore()
         self.models, self.failure = models, failure
         self.made: list[dict[str, Any]] = []
         self.tested: list[str] = []
@@ -192,15 +200,28 @@ async def test_bedrock(tmp_path: Path) -> None:
     assert saved["model"] == "global.x" and "api" not in saved and rig.made[0]["api_key"] is None
 
 
-async def test_without_a_keyring_the_key_is_never_written(tmp_path: Path) -> None:
+async def test_without_a_keyring_the_key_is_not_written_unasked(tmp_path: Path) -> None:
     rig = Rig(
         tmp_path,
-        *("Another server", "https://x.example/v1", "the-secret-key", "m", "", "No"),
+        *("Another server", "https://x.example/v1", "the-secret-key", "No", "m", "", "No"),
         store=NoKeyring(),
     )
     saved = await rig.choose_model()
     assert "the-secret-key" not in rig.path.read_text() + rig.text
-    assert saved["api_key_env"] == "DALAL_API_KEY" and "Set DALAL_API_KEY" in rig.text
+    assert saved["api_key_env"] == "DALAL_API_KEY" and "DALAL_API_KEY" in rig.text
+    assert "works only until you leave Dalal" in rig.text
+
+
+@pytest.mark.parametrize("store", [NoKeyring(), MemoryStore()])
+async def test_a_missing_key_is_asked_for(tmp_path: Path, store: MemoryStore) -> None:
+    keys = SessionKeys(store)
+    settings = merge({"provider": "anthropic", "model": "m"})
+    offer = ["No"] if isinstance(store, NoKeyring) else []
+    rig = Rig(tmp_path, "", "the-secret-key", *offer, store=keys)
+    await steps.ask_missing_key(rig.setup, settings)  # an empty answer is not accepted
+    assert find_api_key(settings, {}, keys) == "the-secret-key"
+    assert "the-secret-key" not in rig.text and not rig.path.exists()
+    assert ("ANTHROPIC_API_KEY" in rig.text) is isinstance(store, NoKeyring)
 
 
 async def test_failed_test_message(tmp_path: Path) -> None:

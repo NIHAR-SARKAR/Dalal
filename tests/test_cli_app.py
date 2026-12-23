@@ -41,8 +41,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cfg, "user_config_dir", lambda: tmp_path / "config")
     monkeypatch.setattr(cfg, "user_data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    for module in (app_module, startup):
-        monkeypatch.setattr(module, "KeyringStore", MemoryStore)
+    monkeypatch.setattr(startup, "KeyringStore", MemoryStore)
     for name in list(os.environ):
         if name.startswith("DALAL_"):
             monkeypatch.delenv(name)
@@ -242,6 +241,26 @@ def test_plugins_in_commands(
     assert loaded == [["y"], ["y"]]
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert "cannot use plugins" in dalal("plugins", "list").output
+
+
+async def test_a_missing_key_is_asked_for_only_when_somebody_can_answer(
+    home: Path, monkeypatch: pytest.MonkeyPatch, model: Callable[..., ReplProvider]
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    model()
+    keys, asked = MemoryStore(), []
+
+    async def ask(settings: cfg.Settings) -> None:
+        asked.append(settings.model)
+        keys.set("anthropic@https://api.anthropic.com", "typed-secret")
+
+    options: dict[str, Any] = {"ask": None, "plugins": Plugins(), "keys": keys}
+    with pytest.raises(cfg.ConfigError, match="No API key found"):
+        await startup.prepare(make_console(), {}, **options)
+    for _ in range(2):  # once it is there, it is not asked for again
+        runtime = await startup.prepare(make_console(), {}, ask_key=ask, **options)
+        await runtime.mcp.close()
+    assert asked == ["m"] and "typed-secret" not in runtime.redact("typed-secret")
 
 
 async def test_reserved_names_match_the_real_ones(home: Path) -> None:

@@ -18,9 +18,10 @@ from rich.text import Text
 
 from dalal import __version__
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
-from dalal.cli.commands.configure import choose_model
+from dalal.cli.commands.configure import ask_missing_key, choose_model
 from dalal.cli.commands.configure import configure as run_configure
 from dalal.cli.commands.doctor import Doctor
+from dalal.cli.commands.keyring import open_system_keyring
 from dalal.cli.commands.manage import (
     mcp_app,
     parse_pairs,
@@ -47,6 +48,7 @@ from dalal.cli.startup import (
     prepare,
     project_trust,
     provider_maker,
+    saved_keys,
     session_store,
 )
 from dalal.cli.theme import pick_glyphs, pick_palette
@@ -57,7 +59,6 @@ from dalal.recipes import RecipeError, RecipeFile, pick_recipe
 from dalal.storage import config as cfg
 from dalal.storage.project import Project, read_project
 from dalal.storage.secrets import (
-    KeyringStore,
     SecretStoreError,
     SessionKeys,
     find_api_key,
@@ -240,7 +241,7 @@ def info() -> None:
     key = "not needed yet: run `dalal configure`"
     if settings.provider:
         try:
-            found = find_api_key(settings, os.environ, KeyringStore())
+            found = find_api_key(settings, os.environ, saved_keys())
             if found:
                 key = "found"
             elif settings.key_optional:
@@ -318,7 +319,7 @@ def _setup(console: Console, plugins: Plugins, *, animate: bool) -> Setup:
         animate=animate,
         config_path=config_path(),
         env=os.environ,
-        store=SessionKeys(KeyringStore()),
+        store=SessionKeys(saved_keys()),
         make_provider=provider_maker(plugins),
     )
 
@@ -385,6 +386,8 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
         configure=first_setup,
         background=True,
         keys=setup.store,
+        ask_key=lambda settings: ask_missing_key(setup, settings),
+        unlock=lambda settings: open_system_keyring(setup, settings, create=False),
     )
     setup.layers = [
         ("This folder's .dalal/config.yaml", runtime.project_config),
