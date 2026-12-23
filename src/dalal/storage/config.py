@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import platformdirs
@@ -16,41 +18,119 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from dalal.core.permissions import Mode
 
-ProviderName = Literal["anthropic", "openai_compat"]
 
-DEFAULT_BASE_URLS: dict[str, str] = {
-    "anthropic": "https://api.anthropic.com",
-    "openai_compat": "https://api.openai.com/v1",
+@dataclass(frozen=True)
+class ProviderDefaults:
+    base_url: str
+    """Empty if there is no single address, so that the user has to give one."""
+    key_env: str | None = None
+    """The usual variable for the key. Used only with the provider's own servers."""
+    hosts: str | None = None
+    """Pattern for the provider's own host names, besides the one in `base_url`."""
+    apis: tuple[str, ...] = ()
+    """Accepted values of the `api` setting."""
+    key_optional: bool = False
+    """There is another way to sign in."""
+
+
+BUILTIN_PROVIDERS = {
+    "anthropic": ProviderDefaults("https://api.anthropic.com", "ANTHROPIC_API_KEY"),
+    "openai_compat": ProviderDefaults(
+        "https://api.openai.com/v1", "OPENAI_API_KEY", apis=("chat", "responses")
+    ),
+    "azure": ProviderDefaults(
+        "",
+        "AZURE_OPENAI_API_KEY",
+        hosts=r"[a-z0-9-]+\.(?:openai|services\.ai|cognitiveservices)\.azure\.com",
+        apis=("responses", "chat", "messages"),
+    ),
+    "bedrock": ProviderDefaults(
+        "",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        hosts=r"bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?",
+        key_optional=True,
+    ),
 }
+PROVIDERS = dict(BUILTIN_PROVIDERS)
+"""Known providers. Plugins add theirs when they load."""
+
 PROJECT_CONFIG = Path(".dalal") / "config.yaml"
 
 _ENV_PREFIX = "DALAL_"
 _ENV_KEYS = (
     *("provider", "model", "mode", "max_turns", "theme"),
-    *("base_url", "api_key_env", "max_tokens", "context_window"),
+    *("base_url", "api", "api_key_env", "max_tokens", "context_window"),
 )
 # These describe one provider, so they do not carry over when a layer picks another.
-_PROVIDER_KEYS = ("model", "base_url", "api_key_env", "max_tokens", "context_window")
+_PROVIDER_KEYS = ("model", "base_url", "api", "api_key_env", "max_tokens", "context_window")
 
 
 class ConfigError(Exception):
     """A configuration problem with a message fit to show the user."""
 
 
+class _Server(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    timeout: float = Field(default=60, gt=0, le=3600)
+    """Seconds allowed for starting, and for each call."""
+    trusted: bool = False
+    """Believe the server when it marks a tool read-only. Ignored in project settings."""
+
+
+class StdioServer(_Server):
+    type: Literal["stdio"]
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class HttpServer(_Server):
+    type: Literal["http"]
+    url: str
+    headers: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("must be an http or https address")
+        return value
+
+
+ServerConfig = Annotated[StdioServer | HttpServer, Field(discriminator="type")]
+_SERVER_NAME = re.compile(r"[A-Za-z0-9](?:_?[A-Za-z0-9-]){0,30}")
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: ProviderName | None = None
+    provider: str | None = None
     model: str | None = None
     mode: Mode = Mode.SMART
     max_turns: int = Field(default=40, ge=1)
     theme: Literal["auto", "dark", "light"] = "auto"
     base_url: str | None = None
+    api: Literal["chat", "responses", "messages"] | None = None
+    """Which API to use, where a server has several."""
     api_key_env: str | None = None
     max_tokens: int | None = Field(default=None, ge=1)
     context_window: int | None = Field(default=None, ge=1)
-    extensions: dict[str, Any] = Field(default_factory=dict)
-    """Read in Phase 2."""
+    extensions: dict[str, ServerConfig] = Field(default_factory=dict)
+    """MCP servers by name."""
+    disabled_plugins: list[str] = Field(default_factory=list)
+    """Read only from the user's own config: a project cannot turn plugins on or off."""
+
+    @field_validator("extensions")
+    @classmethod
+    def _check_names(cls, value: dict[str, ServerConfig]) -> dict[str, ServerConfig]:
+        for name in value:
+            if not _SERVER_NAME.fullmatch(name):
+                raise ValueError(
+                    "server names use up to 31 letters, digits, dashes and single underscores"
+                )
+        return value
 
     @field_validator("base_url")
     @classmethod
@@ -66,11 +146,48 @@ class Settings(BaseModel):
 
     @property
     def effective_base_url(self) -> str:
-        return self.base_url or DEFAULT_BASE_URLS[self.provider or "anthropic"]
+        return self.base_url or self._defaults.base_url
 
     @property
-    def uses_default_url(self) -> bool:
-        return self.effective_base_url == DEFAULT_BASE_URLS[self.provider or "anthropic"]
+    def is_official_server(self) -> bool:
+        """Whether the provider's usual key may be sent to this address."""
+        if self.effective_base_url == self._defaults.base_url:
+            return True
+        parts = urlsplit(self.effective_base_url)
+        pattern = self._defaults.hosts
+        return (
+            pattern is not None
+            and parts.scheme == "https"
+            and parts.port in {None, 443}
+            and re.fullmatch(pattern, parts.hostname or "") is not None
+        )
+
+    @property
+    def key_optional(self) -> bool:
+        return self._defaults.key_optional
+
+    @property
+    def _defaults(self) -> ProviderDefaults:
+        return PROVIDERS.get(self.provider or "anthropic", ProviderDefaults(""))
+
+    def check_provider(self) -> None:
+        """Provider names are open because plugins add to them, so check before use."""
+        if self.provider is not None and self.provider not in PROVIDERS:
+            raise ConfigError(
+                f"Unknown provider: {self.provider}. Choose {', '.join(PROVIDERS)}, "
+                "or install the plugin that adds it."
+            )
+        if self.provider is not None and not self.effective_base_url:
+            raise ConfigError(
+                f"{self.provider} needs a server address. Run `dalal configure` or set base_url."
+            )
+        if self.api is not None and self.api not in self._defaults.apis:
+            choices = " or ".join(self._defaults.apis) or "no api setting"
+            raise ConfigError(f"{self.provider or 'This provider'} takes {choices}, not {self.api}")
+
+
+def user_data_dir() -> Path:
+    return platformdirs.user_data_path("dalal", appauthor=False)
 
 
 def user_config_dir() -> Path:
@@ -116,7 +233,10 @@ def merge(*layers: Mapping[str, Any]) -> Settings:
             # Otherwise one provider's key could be sent to another provider's address.
             for key in _PROVIDER_KEYS:
                 merged.pop(key, None)
+        servers = {**merged.get("extensions", {}), **(layer.get("extensions") or {})}
         merged.update({k: v for k, v in layer.items() if v is not None})
+        if servers:
+            merged["extensions"] = servers
     return _validate(merged, "The combined configuration")
 
 

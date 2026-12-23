@@ -242,6 +242,15 @@ async def test_claude_lists_models() -> None:
     assert await claude(server).list_models() == [ModelInfo("some-model", 1000, 100)]
 
 
+def test_claude_history_with_ids_from_another_provider() -> None:
+    history = [
+        Message(role="assistant", blocks=(ToolCallBlock(id="functions.x:0", name="x", args={}),)),
+        Message(role="user", blocks=(ToolResultBlock(call_id="functions.x:0", content="ok"),)),
+    ]
+    call, result = (m["content"][0] for m in to_anthropic(history))
+    assert call["id"] == result["tool_use_id"] and call["id"].replace("_", "").isalnum()
+
+
 def test_claude_history_skips_foreign_and_empty_blocks() -> None:
     foreign = Message(role="assistant", blocks=(OpaqueBlock(provider="other", data={}),))
     result = Message(role="user", blocks=(ToolResultBlock(call_id="1", content=""),))

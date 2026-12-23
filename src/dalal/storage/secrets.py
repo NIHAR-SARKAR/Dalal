@@ -10,10 +10,9 @@ from urllib.parse import urlsplit
 import keyring
 import keyring.errors
 
-from dalal.storage.config import Settings
+from dalal.storage.config import PROVIDERS, Settings
 
 SERVICE = "dalal"
-DEFAULT_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "openai_compat": "OPENAI_API_KEY"}
 
 
 class SecretStoreError(Exception):
@@ -54,8 +53,8 @@ def key_env_name(settings: Settings) -> str | None:
     """Variable holding the key. The well-known names apply only to the official servers."""
     if settings.api_key_env:
         return settings.api_key_env
-    if settings.provider and settings.uses_default_url:
-        return DEFAULT_KEY_ENV[settings.provider]
+    if settings.provider in PROVIDERS and settings.is_official_server:
+        return PROVIDERS[settings.provider].key_env
     return None
 
 
@@ -66,7 +65,7 @@ def find_api_key(settings: Settings, env: Mapping[str, str], store: SecretStore)
 
 def secret_env_names(settings: Settings) -> set[str]:
     """Variables to keep away from commands the model runs."""
-    names = set(DEFAULT_KEY_ENV.values())
+    names = {p.key_env for p in PROVIDERS.values() if p.key_env}
     return names | {settings.api_key_env} if settings.api_key_env else names
 
 

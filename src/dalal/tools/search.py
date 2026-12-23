@@ -13,9 +13,17 @@ from dalal.core.ports import Preview, Risk, ToolInputError, ToolResult
 from dalal.tools.process import run_process
 from dalal.tools.registry import Tool, ToolArgs
 
+WORKER_FLAG = "__search-worker"
+"""Makes the packaged program act as the search worker: it has no Python to start."""
 TIMEOUT = 30.0
 MAX_MATCHES = 200
 MAX_OUTPUT_CHARS = 50_000
+
+
+def worker_argv() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, WORKER_FLAG]
+    return [sys.executable, "-I", str(Path(__file__).with_name("_search_worker.py"))]
 
 
 class SearchArgs(ToolArgs):
@@ -56,9 +64,8 @@ class Search(Tool[SearchArgs]):
             "base": str(self.workspace.root if self.workspace.is_inside(root) else root),
             "max_matches": MAX_MATCHES,
         }
-        worker = Path(__file__).with_name("_search_worker.py")
         result = await run_process(
-            [sys.executable, "-I", str(worker)],
+            worker_argv(),
             cwd=self.workspace.root,
             timeout=TIMEOUT,
             output_limit=MAX_OUTPUT_CHARS,

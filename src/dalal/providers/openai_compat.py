@@ -131,7 +131,7 @@ class OpenAICompatProvider:
                             call.name += part.function.name or ""
                             call.args += part.function.arguments or ""
         except openai.APIError as exc:
-            raise _error(exc) from exc
+            raise api_error(exc) from exc
         except ValueError as exc:
             raise ProviderError("The server sent a reply that could not be read.") from exc
 
@@ -161,7 +161,7 @@ class OpenAICompatProvider:
         try:
             return [ModelInfo(m.id) async for m in self._client.models.list()]
         except openai.APIError as exc:
-            raise _error(exc) from exc
+            raise api_error(exc) from exc
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -204,7 +204,7 @@ def _usage(usage: Any) -> Usage:
     )
 
 
-def _error(exc: openai.APIError) -> ProviderError:
+def api_error(exc: openai.APIError) -> ProviderError:
     match exc:
         case openai.AuthenticationError():
             text = "The server rejected the API key. Run `dalal configure` to set a new one."

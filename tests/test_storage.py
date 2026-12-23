@@ -123,7 +123,7 @@ def test_keyring_failures(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_secret_env_names() -> None:
     names = secrets.secret_env_names(Settings(provider="openai_compat", api_key_env="ROUTER_KEY"))
-    assert names == {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ROUTER_KEY"}
+    assert names >= {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ROUTER_KEY"}
 
 
 def test_redactor() -> None:

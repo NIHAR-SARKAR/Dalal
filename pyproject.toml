@@ -3,6 +3,8 @@ name = "dalal-agent"
 version = "0.1.0"
 description = "Dalal(agent): a console AI agent and MCP client"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=2.25,<3",
@@ -17,6 +19,9 @@ dependencies = [
     "mcp>=2.3,<3",
 ]
 
+[project.urls]
+Repository = "https://github.com/NIHAR-SARKAR/Dalal"
+
 [project.scripts]
 dalal = "dalal.cli.app:main"
 
@@ -29,6 +34,7 @@ dev = [
     "ruff>=0.14",
     "types-pyyaml",
 ]
+release = ["pyinstaller>=6.22"]
 
 [build-system]
 requires = ["hatchling"]
@@ -51,7 +57,7 @@ plugins = ["pydantic.mypy"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "examples/dalal-hello/src"]
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
@@ -70,12 +76,16 @@ name = "Core knows nothing about front ends or terminals"
 type = "forbidden"
 source_modules = ["dalal.core"]
 forbidden_modules = [
-    "dalal.cli", "dalal.providers", "dalal.tools", "dalal.storage",
-    "rich", "prompt_toolkit", "typer", "anthropic", "openai",
+    "dalal.cli", "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
+    "dalal.plugins", "dalal.recipes",
+    "rich", "prompt_toolkit", "typer", "anthropic", "openai", "mcp",
 ]
 
 [[tool.importlinter.contracts]]
 name = "Only the CLI imports the CLI"
 type = "forbidden"
-source_modules = ["dalal.providers", "dalal.tools", "dalal.storage"]
+source_modules = [
+    "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
+    "dalal.plugins", "dalal.recipes",
+]
 forbidden_modules = ["dalal.cli", "rich", "prompt_toolkit", "typer"]

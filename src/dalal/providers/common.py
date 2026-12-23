@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from typing import Any
 
 from dalal.core.messages import ToolCallBlock
@@ -27,3 +29,10 @@ def replay_args(call: ToolCallBlock) -> dict[str, Any]:
     if call.invalid_json is not None:
         return {"INVALID_JSON": call.invalid_json}
     return call.args
+
+
+def safe_call_id(call_id: str, allowed: re.Pattern[str]) -> str:
+    """An id the provider accepts: a resumed chat may hold another provider's ids."""
+    if allowed.fullmatch(call_id):
+        return call_id
+    return f"call_{hashlib.sha256(call_id.encode()).hexdigest()[:24]}"

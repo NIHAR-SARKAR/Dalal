@@ -5,7 +5,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -25,10 +33,17 @@ from dalal.cli.render import TurnRenderer, approval_panel, safe_text
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
 from dalal.core.agent import Agent
 from dalal.core.context import Session
+from dalal.core.events import AgentEvent
 from dalal.core.permissions import Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
+from dalal.mcp.manager import ServerStatus
+from dalal.plugins.loader import Plugins
 from dalal.providers import ModelProvider
+from dalal.recipes import RecipeFile
+from dalal.skills.loader import Skill
+from dalal.skills.tool import skill_text
 from dalal.storage.config import Settings
+from dalal.storage.sessions import SessionError
 
 ProviderFactory = Callable[[Settings], ModelProvider]
 Ask = Callable[[str], Awaitable[str]]
@@ -154,14 +169,28 @@ class Repl:
         env: Mapping[str, str] = os.environ,
         ask: Ask | None = None,
         make_input: Callable[[], Input] | None = create_input,
+        skills: Sequence[Skill] = (),
+        mcp_statuses: Callable[[], list[ServerStatus]] = list,
+        save: Callable[[Session, str], None] = lambda session, model: None,
+        session: Session | None = None,
+        recipes: Sequence[RecipeFile] = (),
+        plugins: Plugins | None = None,
     ) -> None:
         self.console = console
         self.settings = settings
         self.folder = folder
         self.tools = tools
         self.commands = commands
-        self.session = Session()
+        self.skills = {skill.name: skill for skill in skills}
+        self.recipes = recipes
+        self.plugins = plugins or Plugins()
+        self.mcp_statuses = mcp_statuses
+        self.ask_line: Ask = ask or self._ask
+        self.session = session or Session()
         self.leaving = False
+        self._save = save
+        self._save_failed = False
+        self._loaded_skills: list[Skill] = []
         self._make_provider = make_provider
         self._animate = animate
         self._env = env
@@ -172,10 +201,11 @@ class Repl:
         self.agent = Agent(
             self.provider,
             tools,
-            ConsoleApprover(self, ask or self._ask),
+            ConsoleApprover(self, self.ask_line),
             PermissionPolicy(settings.mode),
             system=system,
             max_turns=settings.max_turns,
+            context_window=settings.context_window,
             redact=redact,
         )
         self._renderer: TurnRenderer | None = None
@@ -200,7 +230,7 @@ class Repl:
         if not text:
             return
         if not text.startswith("/"):
-            await self._turn(text)
+            await self.send(text)
             return
         name, _, rest = text[1:].partition(" ")
         command = self.commands.get(name)
@@ -211,22 +241,43 @@ class Repl:
             return
         await command.handler(self, rest.strip())
 
-    async def _turn(self, text: str) -> None:
+    async def send(self, text: str) -> None:
+        """Send a message to the model, whatever it starts with."""
+        parts = [skill_text(skill) for skill in self._loaded_skills]
+        self._loaded_skills.clear()
+        await self._play(self.agent.run(self.session, "\n\n".join([*parts, text])))
+
+    async def _play(self, events: AsyncGenerator[AgentEvent, None]) -> None:
+        """Show a turn as it happens, then save the conversation."""
+        problems: list[str] = []
         self.console.print()
         self._renderer = TurnRenderer(
             self.console, self.palette, self.glyphs, animate=self._animate
         )
-        events = self.agent.run(self.session, text)
         try:
             self._renderer.start()
             self._watch_keys()
             async with contextlib.aclosing(events):
                 async for event in events:
                     self._renderer.handle(event)
+                    problems += await self.plugins.publish(event)
         finally:
             self._stop_watching()
             self._renderer.stop()
             self._renderer = None
+            for problem in problems:
+                self.console.print(safe_text(problem), style="warning", markup=False)
+            self._save_session()
+
+    def _save_session(self) -> None:
+        try:
+            self._save(self.session, self.provider.model)
+        except SessionError as exc:
+            if not self._save_failed:  # say it once, not after every turn
+                self.console.print(
+                    f"This chat is not being saved: {exc}", style="warning", markup=False
+                )
+            self._save_failed = True
 
     @contextlib.contextmanager
     def terminal_released(self) -> Iterator[None]:
@@ -254,7 +305,34 @@ class Repl:
 
     # --- used by commands ---
 
+    def show_resumed(self) -> None:
+        """Remind the user where a resumed conversation stopped."""
+        if not self.session.messages:
+            return
+        text = next((m.text for m in reversed(self.session.messages) if m.text.strip()), "")
+        self.console.print(
+            f"Resumed {self.session.id[:8]}. You asked: {safe_text(self.session.last_request)}",
+            style="muted",
+            markup=False,
+        )
+        self.console.print(safe_text(text), markup=False)
+        self.console.print()
+
+    async def compact(self) -> None:
+        if self.session.messages:
+            await self._play(self.agent.compact(self.session))
+        else:
+            self.console.print("There is nothing to summarise yet.", style="muted")
+
+    def load_skill(self, name: str) -> bool:
+        """Send a skill along with the next message."""
+        skill = self.skills.get(name)
+        if skill is not None and skill not in self._loaded_skills:
+            self._loaded_skills.append(skill)
+        return skill is not None
+
     def new_session(self) -> None:
+        self._loaded_skills.clear()
         self.session = Session()
         self.agent.policy.forget_all()
 
@@ -273,6 +351,7 @@ class Repl:
         )
         old, self.provider = self.provider, self._make_provider(self.settings)
         self.agent.provider = self.provider
+        self.agent.context_window = info.context_window
         await old.aclose()
 
     def set_theme(self, name: str) -> None:

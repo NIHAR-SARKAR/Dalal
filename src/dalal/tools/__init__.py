@@ -28,3 +28,9 @@ def builtin_tools(root: Path, *, hidden_env: Iterable[str] = ()) -> BuiltinTools
             Shell(workspace, hidden_env=hidden_env),
         ],
     )
+
+
+TOOL_NAMES = frozenset(
+    {"read_file", "write_file", "edit_file", "list_dir", "search", "shell", "load_skill"}
+)
+"""Names that plugins may not take."""

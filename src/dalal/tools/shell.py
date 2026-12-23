@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -34,6 +35,19 @@ def find_shell() -> str:
     if Path(preferred).name in {"bash", "zsh"} and os.access(preferred, os.X_OK):
         return preferred
     return shutil.which("bash") or shutil.which("zsh") or "/bin/sh"
+
+
+def clean_env() -> dict[str, str]:
+    """The environment as the user set it, without what PyInstaller adds to run itself."""
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+            original = env.pop(f"{name}_ORIG", None)
+            env.pop(name, None)
+            if original:
+                env[name] = original
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 def shell_argv(shell: str, command: str) -> list[str]:
@@ -75,7 +89,7 @@ class Shell(Tool[ShellArgs]):
         return Preview("Run a command", args.command, "command")
 
     async def run(self, args: ShellArgs) -> ToolResult:
-        env = {k: v for k, v in os.environ.items() if k.upper() not in self._hidden_env}
+        env = {k: v for k, v in clean_env().items() if k.upper() not in self._hidden_env}
         env |= {"PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
         result = await run_process(
             shell_argv(self.shell, args.command),

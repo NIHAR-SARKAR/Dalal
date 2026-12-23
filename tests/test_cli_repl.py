@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,12 +12,18 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 
 from dalal.cli.commands import CommandRegistry
-from dalal.cli.commands.chat import builtin_commands
+from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
 from dalal.cli.repl import KeyWatcher, Repl, SlashCompleter
+from dalal.core.context import Session
 from dalal.core.messages import ToolResultBlock
 from dalal.core.permissions import Mode
 from dalal.core.ports import ModelInfo, ToolSource
+from dalal.mcp.manager import ServerStatus
+from dalal.plugins.loader import Plugins
+from dalal.recipes import RecipeFile
+from dalal.skills.loader import Skill
 from dalal.storage.config import Settings
+from dalal.storage.sessions import SessionError
 from tests.fakes import FakeProvider, FakeTools, Step, assert_valid_history, call, reply
 from tests.test_cli_render import make_console
 
@@ -38,13 +45,19 @@ class Rig:
         answers: tuple[str | type[BaseException], ...] = (),
         tools: ToolSource | None = None,
         folder: Path = Path("project"),
+        plugins: Plugins | None = None,
+        recipes: Sequence[RecipeFile] = (),
         **settings: Any,
     ) -> None:
         self.tools = FakeTools()
         self.providers: list[ReplProvider] = []
         self.questions: list[str] = []
         self.answers = list(answers)
+        self.saved: list[int] = []
+        self.save_error = False
         self.script = list(script)
+        commands = builtin_commands()
+        add_plugin_commands(commands, plugins or Plugins())
         self.repl = Repl(
             console=make_console(),
             settings=Settings(
@@ -52,7 +65,7 @@ class Rig:
             ),
             folder=folder,
             tools=[tools or self.tools],
-            commands=builtin_commands(),
+            commands=commands,
             make_provider=self.make_provider,
             system="sys",
             redact=lambda s: s,
@@ -60,6 +73,11 @@ class Rig:
             env={},
             ask=self.ask,
             make_input=None,
+            skills=[Skill("deploy", "How to deploy", "Run the script", Path("s"))],
+            mcp_statuses=lambda: [ServerStatus("good", 3), ServerStatus("bad", error="broke")],
+            save=self.save,
+            plugins=plugins,
+            recipes=recipes,
         )
 
     def make_provider(self, settings: Settings) -> ReplProvider:
@@ -67,6 +85,11 @@ class Rig:
         provider.model = settings.model or ""
         self.providers.append(provider)
         return provider
+
+    def save(self, session: Session, model: str) -> None:
+        self.saved.append(len(session.messages))
+        if self.save_error:
+            raise SessionError("disk full")
 
     async def ask(self, question: str) -> str:
         self.questions.append(question)
@@ -159,10 +182,37 @@ async def test_other_commands() -> None:
     assert "[write]" in await rig.send("/tools")
     assert "light" in await rig.send("/theme light")
     assert "Use /theme" in await rig.send("/theme pink")
-    assert "Unknown command" in await rig.send("/compact")
+    assert "Unknown command" in await rig.send("/nope")
     assert await rig.send("   ") == ""
     await rig.send("/exit")
     assert rig.repl.leaving
+
+
+async def test_mcp_and_skills_commands() -> None:
+    rig = Rig(reply("ok"), reply("ok"))
+    servers = await rig.send("/mcp")
+    assert "3 tools" in servers and "broke" in servers
+    assert "How to deploy" in await rig.send("/skills")
+    assert "No skill" in await rig.send("/skills nope")
+    await rig.send("/skills deploy", "/skills deploy", "ship it", "next")
+    first, second = rig.providers[0].requests
+    assert first[0].text.count("Run the script") == 1 and first[0].text.endswith("ship it")
+    assert second[-1].text == "next"
+
+
+async def test_compact_command() -> None:
+    rig = Rig(reply("one"), reply("the summary"))
+    assert "nothing" in await rig.send("/compact")
+    assert "summarised" in await rig.send("hi", "/compact")
+    assert "the summary" in rig.repl.session.messages[0].text
+
+
+async def test_every_turn_is_saved_and_failure_is_said_once() -> None:
+    rig = Rig(reply("one"), reply("two"), reply("three"))
+    await rig.send("a")
+    rig.save_error = True
+    text = await rig.send("b", "c")
+    assert rig.saved == [2, 4, 6] and text.count("disk full") == 1
 
 
 def test_registry_refuses_duplicates_and_completes() -> None:

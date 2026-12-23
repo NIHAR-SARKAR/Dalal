@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from rich.console import Console
 
 from dalal.core.ports import ModelInfo, ProviderError
 from dalal.providers import ModelProvider
-from dalal.storage.config import DEFAULT_BASE_URLS, merge, read_config, save_user_config
+from dalal.storage.config import PROVIDERS, ConfigError, merge, read_config, save_user_config
 from dalal.storage.secrets import (
     SecretStore,
     SecretStoreError,
@@ -23,7 +25,14 @@ AskText = Callable[[str, bool], Awaitable[str]]
 """Asks a question. The second argument hides what is typed."""
 MakeProvider = Callable[..., ModelProvider]
 
-_CHOICES = {"1": "anthropic", "2": "openai_compat"}
+_LABELS = {
+    "anthropic": "Anthropic",
+    "openai_compat": "OpenAI or a compatible server",
+    "azure": "Azure: Azure OpenAI, AI Foundry or AI (Cognitive) Services",
+    "bedrock": "Amazon Bedrock",
+}
+_AZURE_APIS = {"1": "responses", "2": "messages", "3": "chat"}
+_REGION = re.compile(r"[a-z]{2,8}(?:-[a-z0-9]+)+-\d+")
 _SHOWN = 30
 _MAX_TOKENS = 64_000
 
@@ -38,20 +47,37 @@ async def configure(
     make_provider: MakeProvider,
 ) -> None:
     current = merge(read_config(config_path))
-    console.print("Provider:\n  1. Anthropic\n  2. OpenAI or a compatible server", markup=False)
-    provider = await _choose(ask, "Choose 1 or 2: ", _CHOICES)
+    choices = {str(number): name for number, name in enumerate(PROVIDERS, 1)}
+    console.print("Provider:")
+    for number, name in choices.items():
+        console.print(f"  {number}. {_LABELS.get(name, name)}", markup=False, highlight=False)
+    provider = await _choose(ask, f"Choose 1 to {len(choices)}: ", choices)
 
     base_url: str | None = None
-    if provider == "openai_compat":
-        default = DEFAULT_BASE_URLS[provider]
+    api: str | None = None
+    if provider == "azure":
+        base_url = await _azure_address(console, ask)
+        console.print(
+            "Kind of model:\n  1. OpenAI (GPT)\n  2. Claude\n  3. Any other", markup=False
+        )
+        api = await _choose(ask, "Choose 1 to 3: ", _AZURE_APIS)
+    elif provider == "bedrock":
+        base_url = await _bedrock_address(ask, env)
+    elif provider != "anthropic":
+        default = PROVIDERS[provider].base_url
         base_url = (await ask(f"Server address [{default}]: ", False)).strip() or None
-    changes: dict[str, Any] = {"provider": provider, "base_url": base_url, "api_key_env": None}
+    changes: dict[str, Any] = {
+        "provider": provider,
+        "base_url": base_url,
+        "api": api,
+        "api_key_env": None,
+    }
     settings = merge(changes)  # also validates the address
 
     api_key = await _get_key(console, ask, changes, env, store)
     settings = merge(changes)
     client = make_provider(
-        provider, model="", api_key=api_key, base_url=settings.effective_base_url
+        provider, model="", api_key=api_key, base_url=settings.effective_base_url, api=api
     )
     models: list[ModelInfo] = []
     try:
@@ -61,7 +87,8 @@ async def configure(
     finally:
         await client.aclose()
 
-    model = await _choose_model(console, ask, models)
+    kind = "Deployment name" if provider == "azure" else "Model id"
+    model = await _choose_model(console, ask, models, kind)
     changes |= {
         "model": model.id,
         "context_window": model.context_window,
@@ -75,6 +102,30 @@ async def configure(
         changes["context_window"] = answer
     save_user_config(config_path, changes)
     console.print(f"Saved {config_path}", style="primary", markup=False)
+
+
+async def _azure_address(console: Console, ask: AskText) -> str:
+    """Any address the portal shows will do: the path is worked out later."""
+    while True:
+        answer = (await ask("Endpoint from the Azure portal: ", False)).strip()
+        parts = urlsplit(answer if "://" in answer else f"https://{answer}")
+        address = f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/")
+        try:
+            if parts.netloc:
+                merge({"provider": "azure", "base_url": address})
+                return address
+        except ConfigError as exc:
+            console.print(str(exc), style="warning", markup=False)
+
+
+async def _bedrock_address(ask: AskText, env: Mapping[str, str]) -> str:
+    default = env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or ""
+    hint = f" [{default}]" if default else ", such as us-east-1"
+    while True:
+        region = (await ask(f"AWS region{hint}: ", False)).strip().lower() or default
+        if _REGION.fullmatch(region):
+            suffix = ".cn" if region.startswith("cn-") else ""
+            return f"https://bedrock-runtime.{region}.amazonaws.com{suffix}"
 
 
 async def _get_key(
@@ -96,6 +147,8 @@ async def _get_key(
         console.print(str(exc), style="warning", markup=False)
         existing = None
     hint = "keep the stored key" if existing else "none"
+    if settings.key_optional and not existing:
+        hint = "use AWS credentials"
     typed = (await ask(f"API key (hidden) [{hint}]: ", True)).strip()
     if not typed:
         return existing
@@ -122,12 +175,14 @@ async def _choose(ask: AskText, question: str, choices: Mapping[str, str]) -> st
             return choices[answer]
 
 
-async def _choose_model(console: Console, ask: AskText, models: list[ModelInfo]) -> ModelInfo:
+async def _choose_model(
+    console: Console, ask: AskText, models: list[ModelInfo], kind: str
+) -> ModelInfo:
     for number, model in enumerate(models[:_SHOWN], 1):
         console.print(f"  {number}. {model.id}", markup=False, highlight=False)
     if len(models) > _SHOWN:
         console.print(f"  and {len(models) - _SHOWN} more; type the id", style="muted")
-    question = "Model number or id: " if models else "Model id: "
+    question = "Model number or id: " if models else f"{kind}: "
     while True:
         answer = (await ask(question, False)).strip()
         if answer.isdecimal() and 1 <= int(answer) <= min(len(models), _SHOWN):

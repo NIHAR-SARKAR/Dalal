@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,11 +27,12 @@ from dalal.core.ports import (
     StopReason,
     ToolSpec,
 )
-from dalal.providers.common import parse_tool_args, replay_args
+from dalal.providers.common import parse_tool_args, replay_args, safe_call_id
 
 PROVIDER = "anthropic"
 BASE_URL = "https://api.anthropic.com"
 DEFAULT_MAX_TOKENS = 32_000
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 _STOP_REASONS = {
     "end_turn": StopReason.END,
@@ -50,12 +52,16 @@ class AnthropicProvider:
         *,
         base_url: str = BASE_URL,
         max_tokens: int | None = None,
+        service: str = "Anthropic",
         client: anthropic.AsyncAnthropic | None = None,
     ) -> None:
         self.model = model
         self._max_tokens = max_tokens or DEFAULT_MAX_TOKENS
         # Proxies and compatible servers may reject newer request fields.
         self._first_party = base_url.rstrip("/") == BASE_URL
+        self._caching = self._first_party or service == "Azure"
+        self._service = service
+        self._tag = PROVIDER if service == "Anthropic" else service.lower()
         self._client = client or anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url)
 
     async def stream(
@@ -70,13 +76,13 @@ class AnthropicProvider:
             "model": self.model,
             "max_tokens": self._max_tokens,
             "system": system,
-            "messages": to_anthropic(messages),
+            "messages": to_anthropic(messages, self._tag),
         }
         if tools:
             request["tools"] = [self._tool(tool) for tool in tools]
             if not allow_tools:
                 request["tool_choice"] = {"type": "none"}
-        if self._first_party:
+        if self._caching:
             request["cache_control"] = {"type": "ephemeral"}
 
         raw_args: dict[int, str] = {}
@@ -94,12 +100,14 @@ class AnthropicProvider:
                         )
                 final = await stream.get_final_message()
         except anthropic.APIError as exc:
-            raise _error(exc) from exc
+            raise _error(exc, self._service) from exc
         except ValueError as exc:
             # The SDK gives up on tool arguments it cannot parse at all.
             raise ProviderError("The model sent a malformed tool call. Try again.") from exc
 
-        blocks = [_from_anthropic(b, raw_args.get(i)) for i, b in enumerate(final.content)]
+        blocks = [
+            _from_anthropic(b, raw_args.get(i), self._tag) for i, b in enumerate(final.content)
+        ]
         stop = _STOP_REASONS.get(final.stop_reason or "", StopReason.OTHER)
         if stop is StopReason.END and any(isinstance(b, ToolCallBlock) for b in blocks):
             stop = StopReason.OTHER
@@ -129,7 +137,7 @@ class AnthropicProvider:
                 async for m in self._client.models.list()
             ]
         except anthropic.APIError as exc:
-            raise _error(exc) from exc
+            raise _error(exc, self._service) from exc
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -146,38 +154,38 @@ class AnthropicProvider:
         return tool
 
 
-def to_anthropic(messages: list[Message]) -> list[dict[str, Any]]:
+def to_anthropic(messages: list[Message], tag: str = PROVIDER) -> list[dict[str, Any]]:
     converted = []
     for message in messages:
-        content = [c for b in message.blocks if (c := _to_block(b)) is not None]
+        content = [c for b in message.blocks if (c := _to_block(b, tag)) is not None]
         if content:
             converted.append({"role": message.role, "content": content})
     return converted
 
 
-def _to_block(block: Block) -> dict[str, Any] | None:
+def _to_block(block: Block, tag: str) -> dict[str, Any] | None:
     match block:
         case TextBlock():
             return {"type": "text", "text": block.text} if block.text else None
         case ToolCallBlock():
             return {
                 "type": "tool_use",
-                "id": block.id,
+                "id": safe_call_id(block.id, _CALL_ID),
                 "name": block.name,
                 "input": replay_args(block),
             }
         case ToolResultBlock():
             return {
                 "type": "tool_result",
-                "tool_use_id": block.call_id,
+                "tool_use_id": safe_call_id(block.call_id, _CALL_ID),
                 "content": block.content or "(empty)",
                 "is_error": block.is_error,
             }
         case OpaqueBlock():
-            return dict(block.data) if block.provider == PROVIDER else None
+            return dict(block.data) if block.provider == tag else None
 
 
-def _from_anthropic(block: Any, raw_args: str | None) -> Block:
+def _from_anthropic(block: Any, raw_args: str | None, tag: str) -> Block:
     if block.type == "text":
         return TextBlock(text=block.text)
     if block.type == "tool_use":
@@ -186,23 +194,23 @@ def _from_anthropic(block: Any, raw_args: str | None) -> Block:
         args, invalid = parse_tool_args(raw_args)
         return ToolCallBlock(id=block.id, name=block.name, args=args, invalid_json=invalid)
     # Thinking blocks are signed: the API needs them back exactly as sent.
-    return OpaqueBlock(provider=PROVIDER, data=json.loads(json.dumps(block.to_dict())))
+    return OpaqueBlock(provider=tag, data=json.loads(json.dumps(block.to_dict())))
 
 
-def _error(exc: anthropic.APIError) -> ProviderError:
+def _error(exc: anthropic.APIError, service: str) -> ProviderError:
     match exc:
         case anthropic.AuthenticationError():
-            text = "Anthropic rejected the API key. Run `dalal configure` to set a new one."
+            text = f"{service} rejected the API key. Run `dalal configure` to set a new one."
         case anthropic.PermissionDeniedError():
             text = f"This API key may not do that: {exc.message}"
         case anthropic.NotFoundError():
-            text = f"Anthropic could not find that model or address: {exc.message}"
+            text = f"{service} could not find that model or address: {exc.message}"
         case anthropic.RateLimitError():
-            text = "Anthropic's rate limit was reached. Wait a moment and try again."
+            text = f"{service}'s rate limit was reached. Wait a moment and try again."
         case anthropic.APITimeoutError():
-            text = "Anthropic took too long to answer. Try again."
+            text = f"{service} took too long to answer. Try again."
         case anthropic.APIConnectionError():
-            text = "Could not connect to Anthropic. Check your network."
+            text = f"Could not connect to {service}. Check your network."
         case _:
-            text = f"Anthropic returned an error: {exc.message}"
+            text = f"{service} returned an error: {exc.message}"
     return ProviderError(text)

@@ -179,6 +179,9 @@ class TurnRenderer:
                 self._label = None
                 self._since = self._clock()
                 self._tool_line(event)
+            case ev.Compacted():
+                self._flush()
+                self._console.print(Text("Earlier conversation summarised.", "muted"))
             case ev.Error():
                 self._flush()
                 self._console.print(Text(safe_text(event.message), "error"))

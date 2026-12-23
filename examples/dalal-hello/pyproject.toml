@@ -1,0 +1,13 @@
+[project]
+name = "dalal-hello"
+version = "0.1.0"
+description = "Example plugin for Dalal(agent)"
+requires-python = ">=3.11"
+dependencies = ["dalal-agent"]
+
+[project.entry-points."dalal.plugins"]
+hello = "dalal_hello:register"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

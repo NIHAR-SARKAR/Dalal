@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Sequence
 from typing import Any, TypeVar
 
-from dalal.core.context import Session
+from dalal.core.context import SUMMARY_REQUEST, Session, clip_results
 from dalal.core.events import (
     AgentEvent,
+    Compacted,
     Error,
     FinishReason,
     TextDelta,
@@ -21,7 +24,7 @@ from dalal.core.events import (
     TurnStarted,
     UsageUpdated,
 )
-from dalal.core.messages import Message, ToolCallBlock, ToolResultBlock
+from dalal.core.messages import Message, ToolCallBlock, ToolResultBlock, Usage
 from dalal.core.permissions import Mode, PermissionPolicy, Verdict
 from dalal.core.ports import (
     Approver,
@@ -48,7 +51,7 @@ _STOP_MESSAGES = {
     StopReason.MAX_TOKENS: "The reply was cut off at the output limit. "
     "No tool calls from it were run. Raise max_tokens or ask for a smaller step.",
     StopReason.CONTEXT_FULL: "The conversation no longer fits the model's context window. "
-    "Use /clear to start again.",
+    "Use /compact to shorten it, or /clear to start again.",
     StopReason.REFUSAL: "The model declined to answer this request.",
     StopReason.OTHER: "The model stopped unexpectedly. No tool calls from this reply were run.",
 }
@@ -68,13 +71,15 @@ class Agent:
         *,
         system: str,
         max_turns: int = 40,
+        context_window: int | None = None,
         redact: Callable[[str], str] = lambda text: text,
     ) -> None:
         self.provider = provider
         self.policy = policy
+        self.context_window = context_window
         self._sources = tuple(tools)
         self._approver = approver
-        self._system = system
+        self._system = redact(system)
         self._max_turns = max_turns
         self._redact = redact
         self._cancel = asyncio.Event()
@@ -94,10 +99,19 @@ class Agent:
         try:
             yield TurnStarted(user_input=user_input)
             session.messages.append(Message.user(user_input))
+            session.last_request = user_input
             reason = FinishReason.MAX_TURNS
             try:
                 specs, owners = await self._interruptible(self._collect_tools())
+                session.use_prefix(_digest(self._system, specs))
+                may_compact = True
                 for _ in range(self._max_turns):
+                    if may_compact and session.needs_compaction(self.context_window):
+                        try:
+                            for note in await self._compact(session, specs, continuing=True):
+                                yield note
+                        except ProviderError:
+                            may_compact = False  # the request may still fit, so go on
                     reply: Message | None = None
                     async with contextlib.aclosing(self._reply(session, specs)) as events:
                         async for event in events:
@@ -126,6 +140,59 @@ class Agent:
             yield TurnFinished(reason=reason)
         finally:
             self._running = False
+
+    async def compact(self, session: Session) -> AsyncGenerator[AgentEvent, None]:
+        """Replace the history with a summary. It is unchanged if that fails."""
+        if self._running:
+            raise RuntimeError("a turn is already running")
+        self._running = True
+        self._cancel.clear()
+        try:
+            reason = FinishReason.COMPLETED
+            try:
+                specs, _ = await self._interruptible(self._collect_tools())
+                session.use_prefix(_digest(self._system, specs))
+                for event in await self._compact(session, specs, continuing=False):
+                    yield event
+            except _Cancelled:
+                reason = FinishReason.CANCELLED
+            except ProviderError as exc:
+                yield Error(message=self._redact(str(exc)))
+                reason = FinishReason.ERROR
+            yield TurnFinished(reason=reason)
+        finally:
+            self._running = False
+
+    async def _compact(
+        self, session: Session, specs: list[ToolSpec], *, continuing: bool
+    ) -> list[AgentEvent]:
+        try:
+            summary, usage = await self._interruptible(self._summarise(session.messages, specs))
+        except ProviderError:
+            # Most likely the history is already too long, so try a shorter copy.
+            shorter = clip_results(session.messages)
+            summary, usage = await self._interruptible(self._summarise(shorter, specs))
+        session.replace_with_summary(summary, continuing=continuing)
+        session.total_usage = session.total_usage + usage
+        return [
+            Compacted(summary=summary),
+            UsageUpdated(last=session.last_usage, total=session.total_usage),
+        ]
+
+    async def _summarise(self, messages: list[Message], specs: list[ToolSpec]) -> tuple[str, Usage]:
+        request = [*messages, Message.user(SUMMARY_REQUEST)]
+        stream = self.provider.stream(self._system, request, specs, allow_tools=False)
+        completed: ProviderCompleted | None = None
+        try:
+            async for event in stream:
+                if isinstance(event, ProviderCompleted):
+                    completed = event
+        finally:
+            await _close(stream)
+        text = completed.message.text.strip() if completed is not None else ""
+        if completed is None or completed.stop_reason is not StopReason.END or not text:
+            raise ProviderError("The model could not summarise the conversation.")
+        return self._redact(text), completed.usage
 
     async def _collect_tools(self) -> tuple[list[ToolSpec], dict[str, ToolSource]]:
         specs: list[ToolSpec] = []
@@ -183,10 +250,7 @@ class Agent:
             text = "".join(seen)
             if not stored and text.strip():
                 session.messages.append(Message.assistant(text.rstrip()))
-            close = getattr(stream, "aclose", None)
-            if close is not None:
-                with contextlib.suppress(Exception):
-                    await close()
+            await _close(stream)
 
     async def _run_tools(
         self,
@@ -311,6 +375,18 @@ class Agent:
                 task.cancel()
             # Let the work clean up (kill processes, close connections) before moving on.
             await asyncio.gather(task, cancel, return_exceptions=True)
+
+
+def _digest(system: str, specs: list[ToolSpec]) -> str:
+    tools = [[s.name, s.description, s.input_schema] for s in specs]
+    return hashlib.sha256(json.dumps([system, tools], sort_keys=True).encode()).hexdigest()
+
+
+async def _close(stream: AsyncIterator[ProviderEvent]) -> None:
+    close = getattr(stream, "aclose", None)
+    if close is not None:
+        with contextlib.suppress(Exception):
+            await close()
 
 
 async def _next(stream: AsyncIterator[ProviderEvent]) -> ProviderEvent | None:
