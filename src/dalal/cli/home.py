@@ -1,12 +1,12 @@
-"""The first thing a chat shows: the robot, the wordmark and what is loaded."""
+"""The first thing a chat shows: the logo, the model, the folder and what is loaded."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
 
+from rich.cells import cell_len
 from rich.console import Console, Group, RenderableType
-from rich.style import Style
 from rich.text import Text
 
 from dalal import __version__
@@ -16,53 +16,50 @@ from dalal.cli.theme import Glyphs, Palette
 
 SECONDS = 1.3
 _BLINK = (0.80, 0.90)
-"""When the robot blinks, as a share of the time."""
+"""When the cursor in the logo blinks, as a share of the time."""
 
-_WORDMARK = (
-    "████▄   ▄███▄  ██      ▄███▄  ██    ",
-    "██  ██ ██   ██ ██     ██   ██ ██    ",
-    "██  ██ ███████ ██     ███████ ██    ",
-    "████▀  ██   ██ ██████ ██   ██ ██████",
+# The logo: an arrow in the shape of a D, with a prompt in it.
+_LOGO = (
+    "▀▀▀▀██▄▀█▄ ",
+    "❯_   ███ ██",  # noqa: RUF001
+    "▄▄▄▄██▀▄█▀ ",
 )
-_WORDMARK_ASCII = (
-    r" ___    _   _      _   _     ",
-    r"|   \  /_\ | |    /_\ | |    ",
-    r"| |) |/ _ \| |__ / _ \| |__  ",
-    r"|___//_/ \_\____/_/ \_\____| ",
+_LOGO_ASCII = (
+    r"-----.\ \  ",
+    r">_    > >  ",
+    r"-----'/ /  ",
 )
-# "o" marks an eye.
-_ROBOT = (
-    "     ▗▖     ",
-    "  ▟██████▙  ",
-    " ▐█ o  o █▌ ",
-    "  ▜██████▛  ",
-)
-_ROBOT_ASCII = (
-    r"  .------.  ",
-    r" /        \ ",
-    r" |  o  o  | ",
-    r" '-u----u-' ",
-)
+_PROMPT = 2
+"""So many characters of the middle line are the prompt."""
+_SHADES = (0.95, 0.75, 0.5)
+_NAME = "D A L A L"
+LOGO_WIDTH = len(_LOGO[0])
+_LEFT = 2 + LOGO_WIDTH + 3
+"""Where the text beside the logo begins, and the values below it."""
+_NARROW = _LEFT + 24
+"""In a smaller window there is no logo."""
 
 
-ROBOT_WIDTH = len(_ROBOT[0])
-Eyes = Literal["open", "shut", "happy"]
-_EYES: dict[Eyes, str] = {"open": "█", "shut": "▄", "happy": "^"}
-_EYES_ASCII: dict[Eyes, str] = {"open": "o", "shut": "-", "happy": "^"}
+@dataclass(frozen=True)
+class Place:
+    """What stands beside the logo."""
+
+    model: str
+    folder: str
+    mode: str
 
 
 async def show_home(
     console: Console,
     palette: Palette,
     glyphs: Glyphs,
+    place: Place,
     facts: Sequence[tuple[str, str]],
     *,
     animate: bool,
 ) -> None:
-    """The first fact is the headline; the rest are listed below it."""
-
     def frame(done: float) -> RenderableType:
-        return home(palette, glyphs, facts, width=console.width, done=done)
+        return home(palette, glyphs, place, facts, width=console.width, done=done)
 
     console.print()
     if animate:
@@ -75,59 +72,60 @@ async def show_home(
 def home(
     palette: Palette,
     glyphs: Glyphs,
+    place: Place,
     facts: Sequence[tuple[str, str]],
     *,
     width: int,
     done: float = 1.0,
 ) -> RenderableType:
-    ascii_only = glyphs.ascii_only
-    lines = _banner(palette, width, ascii_only=ascii_only, done=done)
-    version = Text(f"  v{__version__}", palette.muted)
-    if lines[-1].cell_len + version.cell_len <= width:
-        lines[-1].append_text(version)
+    with_logo = width >= _NARROW
+    left = _LEFT if with_logo else 2
+    lines = _beside(palette, glyphs, place, width - left)
+    if with_logo:
+        blink = _BLINK[0] <= done < _BLINK[1]
+        mark = logo(palette, ascii_only=glyphs.ascii_only, blink=blink)
+        lines = [Text("  ") + a + Text("   ") + b for a, b in zip(mark, lines, strict=True)]
     else:
-        lines.append(version)
+        lines = [Text("  ") + line for line in lines]
     logo_rows = len(lines)
     lines.append(Text())
-    for number, (name, value) in enumerate(facts):
-        line = Text("  ", no_wrap=True, overflow="ellipsis")
-        line.append(f"{glyphs.on if number == 0 else ' '} ", "primary")
-        line.append(f"{name:<9}", "primary" if number == 0 else "muted")
-        line.append(value, "bold" if number == 0 else "")
-        lines.append(line)
+    for name, value in facts:
+        line = Text("  ").append(f"{name:<{_LEFT - 2 if with_logo else 9}}", "muted")
+        lines.append(line.append(value))
+    for line in lines:
+        line.no_wrap = True
+        line.truncate(width, overflow="crop" if glyphs.ascii_only else "ellipsis")
     if done >= 1:
         return Group(*lines)
-    make = rain(done, palette, shiny_rows=logo_rows, ascii_only=ascii_only)
+    make = rain(done, palette, shiny_rows=logo_rows, ascii_only=glyphs.ascii_only)
     return Painted(Group(*lines), make, fill=min(RAIN_WIDTH, width))
 
 
-def robot(palette: Palette, *, ascii_only: bool, eyes: Eyes = "open") -> list[Text]:
-    """Four lines of the same width."""
-    look = (_EYES_ASCII if ascii_only else _EYES)[eyes]
-    lines = []
-    for number, row in enumerate(_ROBOT_ASCII if ascii_only else _ROBOT):
-        line = Text(no_wrap=True)
-        for char in row:
-            if char == "o":
-                line.append(look, Style(color=palette.warning, bold=True))
-            else:
-                line.append(char, mix(palette, 0.9 - number * 0.22))
-        lines.append(line)
-    return lines
+def _beside(palette: Palette, glyphs: Glyphs, place: Place, room: int) -> list[Text]:
+    name = gradient(_NAME, palette, bold=True).append(f"  v{__version__}", palette.muted)
+    mode = f" {glyphs.dot} {place.mode}"
+    folder = _end_of(place.folder, room - len(mode), "..." if glyphs.ascii_only else "…")
+    where = Text(folder, "muted")
+    where.append(mode, "warning" if place.mode == "admin" else "muted")
+    return [name, Text(place.model, "bold"), where]
 
 
-def _banner(palette: Palette, width: int, *, ascii_only: bool, done: float) -> list[Text]:
-    word = _WORDMARK_ASCII if ascii_only else _WORDMARK
-    if width < len(word[0]) + 4:
-        return [Text("  ") + gradient("DALAL", palette, bold=True)]
-    with_robot = width >= len(word[0]) + ROBOT_WIDTH + 7
-    eyes: Eyes = "shut" if _BLINK[0] <= done < _BLINK[1] else "open"
-    body = robot(palette, ascii_only=ascii_only, eyes=eyes)
+def _end_of(path: str, room: int, dots: str) -> str:
+    """The end of a long path says more than its beginning."""
+    if cell_len(path) <= room:
+        return path
+    while path and cell_len(dots + path) > room:
+        path = path[1:]
+    return dots + path
+
+
+def logo(palette: Palette, *, ascii_only: bool, blink: bool = False) -> list[Text]:
+    """Three lines of the same width. `blink` takes the cursor away."""
     lines = []
-    for number, letters in enumerate(word):
-        line = Text("  ", no_wrap=True)
-        if with_robot:
-            line.append_text(body[number]).append("   ")
-        line.append_text(gradient(letters, palette, bold=True))
+    for number, row in enumerate(_LOGO_ASCII if ascii_only else _LOGO):
+        line = Text(row, mix(palette, _SHADES[number]))
+        if number == 1:
+            prompt = f"{row[0]} " if blink else row[:_PROMPT]
+            line = Text(prompt, "bold").append(row[_PROMPT:], mix(palette, _SHADES[number]))
         lines.append(line)
     return lines

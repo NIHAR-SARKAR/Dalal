@@ -182,8 +182,10 @@ def build_system_prompt(
         f"The shell tool runs commands with: {shell}",
         "",
         "Use the tools to inspect and change the project rather than guessing. "
-        "Read a file before you edit it. After a change, run the relevant tests or "
-        "commands to check it, and say plainly if something failed or was not checked.",
+        "You cannot use windows and menus, only tools and commands, and commands must fit the "
+        "operating system and the shell above. Read a file before you edit it. After a change, "
+        "run the relevant tests or commands to check it, and say plainly if something failed or "
+        "was not checked.",
         "If a call needs what another call returns, wait for that result before you write it.",
         "Relative paths start at the working folder. Paths outside it need the user's approval.",
         "If the user declines a tool call, do not try to reach the same result another way; "

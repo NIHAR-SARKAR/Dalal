@@ -14,7 +14,7 @@ from rich.text import Text
 from dalal import __version__
 from dalal.cli.animations import flip, light, meter, scrambled, working_line
 from dalal.cli.effects import Painted, beam, decipher, power_off, reveal
-from dalal.cli.home import SECONDS, home, show_home
+from dalal.cli.home import SECONDS, Place, home, show_home
 from dalal.cli.render import (
     TurnRenderer,
     approval_panel,
@@ -60,18 +60,21 @@ def test_glyph_fallback() -> None:
     assert "".join((ASCII.tick, ASCII.cross, *ASCII.spinner, ASCII.prompt, ASCII.dot)).isascii()
 
 
-FACTS = [("ready", "model-a on azure"), ("folder", "C:/资料/project")]
+PLACE = Place("model-a on azure", "C:/资料/project", "smart")
+FACTS = [("loaded", "1 skill"), ("help", "type a request, / for commands")]
 
 
 async def test_home_is_quick_and_skips_animation_when_asked() -> None:
     console = make_console(terminal=True)
     began = time.monotonic()
-    await show_home(console, DARK, UNICODE, FACTS, animate=True)
+    await show_home(console, DARK, UNICODE, PLACE, FACTS, animate=True)
     assert time.monotonic() - began < SECONDS + 0.3
     plain = make_console()
-    await show_home(plain, DARK, ASCII, FACTS[:1], animate=False)
+    place = Place("model-a on azure", "C:/project", "smart")
+    await show_home(plain, DARK, ASCII, place, FACTS, animate=False)
     assert "\x1b" not in output(plain) and output(plain).isascii()
-    assert "model-a on azure" in output(plain)
+    for text in ("D A L A L", ">_", "model-a on azure", "C:/project - smart", "1 skill"):
+        assert text in output(plain)
 
 
 @pytest.mark.parametrize("width", [20, 45, 80])
@@ -80,12 +83,22 @@ def test_home_fits_and_keeps_its_height(width: int, glyphs: Glyphs) -> None:
     heights = set()
     for step in range(11):
         console = make_console(width=width)
-        console.print(home(DARK, glyphs, FACTS, width=width, done=step / 10))
+        console.print(home(DARK, glyphs, PLACE, FACTS, width=width, done=step / 10))
         lines = output(console).rstrip("\n").split("\n")
         assert all(cell_len(line) <= width for line in lines)
         heights.add(output(console).count("\n"))
     assert len(heights) == 1  # nothing jumps while it plays
     assert f"v{__version__}" in output(console)
+
+
+@pytest.mark.parametrize("glyphs", [UNICODE, ASCII])
+def test_home_keeps_the_mode_and_the_end_of_a_long_folder(glyphs: Glyphs) -> None:
+    console = make_console(width=50)
+    place = Place("model-a", "C:/资料/" + "very/long/" * 9 + "project", "smart")
+    console.print(home(DARK, glyphs, place, FACTS, width=50))
+    line = next(line for line in output(console).splitlines() if "smart" in line)
+    assert f"long/project {glyphs.dot} smart" in line and "C:/" not in line
+    assert cell_len(line) <= 50
 
 
 def plain(text: str) -> str:

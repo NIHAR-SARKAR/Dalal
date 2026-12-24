@@ -19,7 +19,7 @@ src/dalal/
   core/       agent.py events.py messages.py permissions.py context.py ports.py inputs.py
               guard.py
   providers/  anthropic.py openai_compat.py openai_responses.py azure.py bedrock.py
-  tools/      registry.py files.py shell.py search.py
+  tools/      registry.py files.py shell.py system.py search.py
   mcp/        manager.py adapter.py
   skills/     loader.py tool.py
   plugins/    api.py loader.py tools.py
@@ -103,7 +103,8 @@ Ollama, Groq and others), `azure` and `bedrock`. Model ids come from config, nev
 
 ## Built-in tools
 read_file, write_file, edit_file (exact find and replace), list_dir, search, shell
-(PowerShell on Windows, bash or zsh elsewhere). Timeouts and output caps on all.
+(PowerShell on Windows, bash or zsh elsewhere, or with `program` also cmd and sh). Timeouts and output caps on all.
+The system prompt names the system with its version, the shell and what installs programs (`tools/system.py`).
 Each tool declares risk: read, write or execute.
 
 ## Browser
@@ -134,11 +135,15 @@ program ask the user, whose typed answers go in `USER.md`. In a chat the system 
 key are refused.
 
 ## Permission modes
-- auto: run everything
+- auto: run everything but commands
 - approve: ask for every tool
 - smart (default): run read, ask for write and execute
 - chat: no tools
 - admin: run read in the folder, ask about every other tool until "always"
+
+`shell` is asked about in every mode (`ToolCheck.always_ask`), also in auto and admin, because a command can do
+anything. "Always" and "Everything" of admin mode do not cover it, only "always" for the exact command in this session.
+Where nobody can answer, a scheduled task runs it if the user ticked it, and `run` in auto mode (`attended=False`).
 
 Admin mode (`cli/commands/admin.py`) comes only from `dalal --admin` (or `-admin`), `--mode admin` or `/admin`: a
 config file or variable that sets it is an error, and it is never saved. "Always" covers the whole tool with any
@@ -163,7 +168,7 @@ reads text, and every pattern is limited so that hostile text cannot make it slo
   Results marked `is_trusted` (skills, memory) are left alone. Attached files and fixed calls of tasks are checked too.
 - A service with its own filter (Azure) can refuse the conversation because of such a text, and would refuse every later
   request too. `ProviderRefused` makes the agent take the flagged results out of the history and ask again.
-- Admin mode only reports, because the user asked for no limits there.
+- Admin mode only reports, because the user asked for no limits there. For a command the question shows the finding.
 - `security: {enabled, threshold, classifier_url, classifier_key_env}` is read only from the user's own config.
 - The classifier is optional, takes the text classification format of Hugging Face, and judges results only. It gets
   their text, so it needs https or this computer. If it fails, the patterns decide alone.
@@ -381,9 +386,10 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 | warning | #D9A441 | #8A6100 |
 | error | #E0605A | #B3261E |
 
-- Home screen: a small robot and the "DALAL" wordmark in a green gradient, the version in
-  muted text, then model, folder, chat, mode and what is loaded. Signs fall down the screen for 1.3 s and
-  leave all this behind, light runs over the logo, and the robot blinks
+- Home screen: the logo in three lines (an arrow in the shape of a D, with a prompt in it). Beside it the name in a
+  green gradient with the version in muted text, the model, and the end of the folder with the mode. Below it what
+  is loaded and a line of help, and the chat's id if it goes on with one. Signs fall down the screen for 1.3 s and leave all this behind, light runs over the
+  logo, and its cursor blinks. Below 40 columns there is no logo. The card at the end of a research has the same logo
 - While working: one plain line with a small spinning circle, what is running or "Thinking", seconds, "Esc to cancel"
 - Questions are lists to move through with the arrow keys, or lines to type (`cli/prompts.py`).
   Long lists can be searched. A question that is answered shrinks to one line. Esc cancels

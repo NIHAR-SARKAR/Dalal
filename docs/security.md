@@ -19,7 +19,8 @@ The question shows what was found, how sure the check is, and a number such as `
 once or say no. When you did not expect it, say no.
 
 - **Scheduled tasks and `dalal run`:** nobody can answer, so such calls are refused. The result says so.
-- **Admin mode:** the check only tells you, and stops nothing.
+- **Admin mode:** the check only tells you, and stops nothing. Commands are asked about there too, and the question
+  shows what was found.
 - Files that you attach with `@` are checked too. Your own skills, rules and memory are not.
 
 In this picture a file told the model to write another file in secret. Dalal found it, and nothing was written:

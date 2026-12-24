@@ -47,7 +47,8 @@ twice. That also works after a lost connection, or when the computer went off.
 When the report is ready, a card counts up what the research took and found: tokens in and out, tool calls
 (searches and pages opened), requests to the model, time, sources, and how many statements are confirmed. It
 covers all runs of this research, so after a pause a line below it says what this run alone took. Pauses do not
-count as time. `/research show NAME` has the same numbers later.
+count as time. `/research show NAME` has the same numbers later. The squares show how a number is made up, in the
+colours of the words beside them.
 
 ![The card at the end, with tokens, tool calls, sources and statements](../assets/research-summary.png)
 

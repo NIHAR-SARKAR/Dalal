@@ -102,6 +102,8 @@ class FakeTools:
     outside: frozenset[Path] = frozenset()
     output: str = "ok"
     news: frozenset[str] = frozenset()
+    commands: frozenset[str] = frozenset()
+    """Tools that ask every time, like `shell`. What they get as `command` is their key."""
     hanging: asyncio.Event = field(default_factory=asyncio.Event)
     cleaned_up: bool = False
 
@@ -117,6 +119,9 @@ class FakeTools:
         return [ToolSpec(n, n, {"type": "object"}, r) for n, r in self.risks.items()]
 
     async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
+        if name in self.commands:
+            key = f"{name}:{args.get('command')}"
+            return ToolCheck(self.risks[name], Preview(name), key, always_ask=True)
         return ToolCheck(self.risks[name], Preview(name), name, self.outside)
 
     async def call(

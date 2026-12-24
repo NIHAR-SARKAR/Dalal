@@ -23,7 +23,7 @@ One command to install. The same on Windows, Linux and macOS.</p>
 > has never once said "trust me, my friend, special price". Its commission is paid in tokens.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Dalal asks before it uses a tool of an MCP server, researches a question on the web and sums it up, then schedules a weekly research, runs a task and shows all tasks">
+  <img src="assets/demo.gif" alt="Dalal asks before it uses a tool of an MCP server, asks before it runs a console command and answers with the result, researches a question on the web and sums it up, then schedules a weekly research, runs a task and shows all tasks">
 </p>
 
 Connect [MCP](https://modelcontextprotocol.io) servers to the AI model of your choice, and use their
@@ -143,9 +143,12 @@ compare our API with the current documentation in context7 and list what is outd
 
 ![Dalal shows the exact change and asks. The answer starts on No](assets/approval.png)
 
-- **Four modes:** `smart` asks before writing and running, `approve` always asks, `auto` runs everything
-  but still asks about files outside the folder, and `chat` uses no tools.
-- **Admin mode:** `dalal -admin` runs everything and asks at most once about each tool.
+- **Four modes:** `smart` asks before writing and running, `approve` always asks, `auto` runs tools
+  but still asks about commands and files outside the folder, and `chat` uses no tools.
+- **Commands for your system:** ask in ordinary words, such as "how much space is left on this disk?". The model
+  knows your system and writes the command for PowerShell, `cmd`, bash or zsh. Dalal shows it and asks before it
+  runs, in every mode.
+- **Admin mode:** `dalal -admin` runs every tool and asks at most once about each, but still about each command.
 - **`/undo`** puts back the files that the last request changed.
 - **In scripts:** `dalal run -t "..."` answers once and ends, with `--json` for other programs.
 - **Reusable:** save a request with parameters as a recipe, and add your own instructions as skills.

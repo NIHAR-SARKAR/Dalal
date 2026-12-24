@@ -3,7 +3,7 @@
 
 ## First start
 The first `dalal` asks for a model, then opens the chat. Later starts go straight to the chat, which
-begins with the model, the folder, the chat's id, the mode and what is loaded. MCP servers start in
+begins with the model, the folder, the mode and what is loaded. MCP servers start in
 the background, so you can type at once: the first message waits for them, and a line says when
 they are ready.
 
@@ -94,10 +94,30 @@ The mode decides what is asked about. Change it with `/mode`, or for good in `da
 | --- | --- |
 | `smart` (default) | reads and searches freely, asks before writing, running commands or using a web page |
 | `approve` | asks before every tool |
-| `auto` | runs everything, but still asks about files outside the folder |
+| `auto` | runs tools, but still asks about commands and about files outside the folder |
 | `chat` | no tools |
 
-In `auto`, shell commands can reach anything your account can. Use it only where that is fine.
+### Commands on your computer
+Dalal cannot click in windows and menus, but it can use the console. Ask in ordinary words:
+
+```
+how much space is left on this disk?
+which programs start with this computer?
+install git
+```
+
+The model is told your system, such as "Windows 11" or "Kali GNU/Linux", the shell with its version, and what
+installs programs there. So it writes `Get-ChildItem` or `dir` on Windows and `ls` on Linux. It uses PowerShell on
+Windows and bash or zsh elsewhere, and can choose `cmd` or `sh` where a command needs it. The result goes back to
+the model, which answers with it.
+
+- **Dalal shows each command and asks before it runs, in every mode, also in `auto` and admin mode.** A command can
+  do anything your account can, also outside the folder.
+- "Always" covers that exact command until you leave or clear the chat. There is no "Always" for all commands.
+- Commands get no keyboard input, so one that asks for a password, such as `sudo`, fails. They stop after 2 minutes,
+  or up to 10 if the model asks for more time.
+- Nobody can answer in a scheduled task or in `dalal run`. A task runs commands only if you ticked `shell` for it, and
+  `dalal run` only with `--mode auto`.
 
 ### Admin mode
 For work where questions are in the way, such as your own MCP server with many tools:
@@ -116,10 +136,12 @@ The first time the model uses any other tool, you choose:
 | Always | this tool from now on, with any arguments and in any folder, also after a restart |
 | Everything | every tool, until Dalal closes |
 
+**Commands are the exception.** Dalal asks about each one, whatever you answered before.
+
 - The model is told to do the work instead of asking for permission in words.
 - "Always" holds only in admin mode. `/admin list` shows these tools, and `/admin forget NAME` asks again.
 - For an MCP tool it belongs to that server. If its address or command changes, you are asked again.
-- "Always" for `shell` means every command. A website or the output of a tool can mislead a model, so use admin
+- A website or the output of a tool can mislead a model, so use admin
   mode only for targets and computers where any mistake is acceptable.
 - No file can turn it on, and scheduled tasks and `dalal run` do not have it.
 

@@ -50,7 +50,7 @@ from dalal.cli.commands.scheduler import Planner, ToolList
 from dalal.cli.commands.services import service_name
 from dalal.cli.commands.setup import Setup
 from dalal.cli.effects import power_off, reveal
-from dalal.cli.home import show_home
+from dalal.cli.home import Place, show_home
 from dalal.cli.mentions import (
     NOTE,
     FileList,
@@ -67,7 +67,7 @@ from dalal.core.agent import Agent
 from dalal.core.context import ADMIN_NOTE, NO_ADMIN_NOTE, Session
 from dalal.core.events import AgentEvent, SecurityAlert, ToolRequested, ToolStarted
 from dalal.core.guard import Guard
-from dalal.core.permissions import MODE_HELP, Mode, PermissionPolicy
+from dalal.core.permissions import Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
 from dalal.mcp.lookup import CALL, LOOK_UP, unwrap
 from dalal.mcp.manager import McpManager, ServerStatus
@@ -165,7 +165,8 @@ class ConsoleApprover:
                 Choice(Decision.YES, "Yes", "just this once", key="y"),
                 Choice(Decision.NO, "No", "the model is told, and goes on", key="n"),
             ]
-            admin = self._repl.agent.policy.mode is Mode.ADMIN
+            always_ask = request.check.always_ask
+            admin = self._repl.agent.policy.mode is Mode.ADMIN and not always_ask
             if request.finding is not None:
                 self._repl.show(finding_panel(request.finding), "error")
             if admin:
@@ -644,7 +645,7 @@ class Repl:
     # --- used by commands ---
 
     def facts(self) -> list[tuple[str, str]]:
-        """What the home screen lists. The first one is the headline."""
+        """What the home screen lists below the logo."""
         loaded = [
             f"{count} {name}{'' if count == 1 else 's'}"
             for count, name in (
@@ -662,17 +663,21 @@ class Repl:
             loaded.append(f"{ready} MCP server{'' if ready == 1 else 's'}")
         if active := sum(t.active for t in self.runner.store.list()):
             loaded.append(f"{active} scheduled task{'' if active == 1 else 's'}")
-        mode = self.agent.policy.mode
-        state = "continued" if self.session.messages else "new"
         rows = [
-            ("ready", f"{self.provider.model} on {service_name(self.settings)}"),
-            ("folder", str(self.folder)),
-            ("chat", f"{self.session.id[:8]}, {state}"),
-            ("mode", f"{mode}: {MODE_HELP[mode]}"),
+            # Only then: it says that clearing the screen did not lose the conversation.
+            ("chat", f"{self.session.id[:8]}, continued" if self.session.messages else ""),
             ("loaded", ", ".join(loaded)),
             ("help", "type a request, @ for a file, / for commands"),
         ]
         return [(name, safe_text(value)) for name, value in rows if value]
+
+    def place(self) -> Place:
+        """What the home screen says beside the logo."""
+        return Place(
+            model=safe_text(f"{self.provider.model} on {service_name(self.settings)}"),
+            folder=safe_text(str(self.folder)),
+            mode=str(self.agent.policy.mode),
+        )
 
     def show_resumed(self) -> None:
         """Remind the user where a resumed conversation stopped."""
@@ -744,7 +749,12 @@ class Repl:
         # Fast servers are ready before the logo has settled, and are still told about.
         self._servers_promised = self.mcp.starting > 0
         await show_home(
-            self.console, self.palette, self.glyphs, self.facts(), animate=self._animate
+            self.console,
+            self.palette,
+            self.glyphs,
+            self.place(),
+            self.facts(),
+            animate=self._animate,
         )
 
     def clear_screen(self) -> None:

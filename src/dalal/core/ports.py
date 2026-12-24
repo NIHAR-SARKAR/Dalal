@@ -56,6 +56,8 @@ class ToolCheck:
     It is the name of the tool, or starts with the name and a colon."""
     outside_paths: frozenset[Path] = frozenset()
     """Resolved paths outside the working folder that the call would touch."""
+    always_ask: bool = False
+    """Ask in every mode, also in admin mode. "Always" then covers calls with this key only."""
 
 
 @dataclass(frozen=True)

@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
 
 from dalal.core.permissions import Mode, PermissionPolicy, Verdict
-from dalal.core.ports import Preview, Risk, ToolCheck, ToolRequest
+from dalal.core.ports import Finding, Preview, Risk, ToolCheck, ToolRequest
 
 A, Q, D = Verdict.ALLOW, Verdict.ASK, Verdict.DENY
 
 
-def request(risk: Risk, *, key: str = "k", outside: bool = False) -> ToolRequest:
+def request(
+    risk: Risk, *, key: str = "k", outside: bool = False, always_ask: bool = False
+) -> ToolRequest:
     paths = frozenset({Path("/elsewhere")}) if outside else frozenset[Path]()
-    return ToolRequest("1", "t", {}, ToolCheck(risk, Preview("t"), key, paths))
+    return ToolRequest("1", "t", {}, ToolCheck(risk, Preview("t"), key, paths, always_ask))
 
 
 @pytest.mark.parametrize(
@@ -50,6 +53,27 @@ def test_outside_paths_are_never_remembered() -> None:
     policy.remember(request(Risk.WRITE, outside=True))
     assert policy.evaluate(request(Risk.WRITE, outside=True)) is Q
     assert policy.evaluate(request(Risk.WRITE)) is Q
+
+
+@pytest.mark.parametrize("mode", [m for m in Mode if m is not Mode.CHAT])
+def test_commands_are_asked_about_in_every_mode(mode: Mode) -> None:
+    policy = PermissionPolicy(mode, always=lambda tool: True)
+    policy.everything = mode is Mode.ADMIN
+    listing = request(Risk.EXECUTE, key="shell::ls", always_ask=True)
+    assert policy.evaluate(listing) is Q
+    policy.remember(listing)  # covers this command and no other one
+    assert policy.evaluate(listing) is A
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell::rm", always_ask=True)) is Q
+    finding = Finding(0.9, ("looks wrong",), "ls", "SEC-1")
+    assert policy.evaluate(dataclasses.replace(listing, finding=finding)) is Q
+    policy.forget_all()
+    assert policy.evaluate(listing) is Q
+
+
+def test_a_run_that_cannot_ask_runs_commands_in_auto_mode_only() -> None:
+    command = request(Risk.EXECUTE, key="shell::ls", always_ask=True)
+    assert PermissionPolicy(Mode.AUTO, attended=False).evaluate(command) is A
+    assert PermissionPolicy(Mode.SMART, attended=False).evaluate(command) is Q  # so it is refused
 
 
 def test_forget_all() -> None:

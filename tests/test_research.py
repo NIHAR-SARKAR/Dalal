@@ -811,7 +811,7 @@ async def test_a_research_in_a_chat(lab_rig: Callable[..., Rig], tmp_path: Path)
     rig = lab_rig("How tall", "c", "1", "700", "txt", "Start")
     text = await rig.send("/research The tower")
     assert "at most about" in text and "It is 330 metres tall" in text
-    assert "RESEARCH COMPLETE" in text and "2 pages opened" in text
+    assert "RESEARCH COMPLETE" in text and "2 pages" in text
     assert "This time" not in text  # only after a pause, because the card counts all runs
     (path,) = (tmp_path / "research").glob("the-tower-*.txt")
     assert path.read_text(encoding="utf-8").startswith("THE TOWER")
@@ -984,14 +984,48 @@ def test_the_card_at_the_end(glyphs: Any, width: int) -> None:
     assert len(heights) == 1  # it does not jump while it moves
     text = "\n".join("".join(part.text for part in line) for line in lines)
     assert "RESEARCH COMPLETE" in text and "tool calls      22" in text
+    if width >= 80:  # the logo of the start screen
+        assert ("-----." if glyphs is ASCII else "▀▀▀▀██▄▀█▄") in text
     if width >= 44:
         assert "34k in" in text and "13k out" in text and "2m 06s" in text
-        assert "8 searches" in text and "14 pages opened" in text and "5 confirmed" in text
+        assert "8 searches" in text and "14 pages" in text and "5 confirmed" in text
     if glyphs is ASCII:
         assert text.isascii()
-    else:  # a block in the legend would join the bars above and below it
-        legend = next(line for line in text.splitlines() if "searches" in line)
-        assert "■" in legend and not set("█▓▒") & set(legend)
+    if width >= 80:  # one line for each number, with its squares and what they mean
+        line = next(line for line in text.splitlines() if "8 searches" in line)
+        assert ("#" if glyphs is ASCII else "■") * 4 in line and "tool calls" in line
+
+
+@pytest.mark.parametrize("width", [30, 60, 73, 200])
+def test_the_card_never_cuts_a_number(width: int) -> None:
+    from rich.console import Console
+
+    def claim(number: int, support: int, against: int) -> Claim:
+        proofs = [Evidence(source=n, quote=f"words of page {n}") for n in range(support + against)]
+        return Claim(
+            number=number,
+            text="x",
+            question=1,
+            support=tuple(proofs[:support]),
+            against=tuple(proofs[support:]),
+        )
+
+    done = counted()
+    done.state.sources = [
+        Source(number=n, url=f"https://site{n}.example-{n}.com/", title="t") for n in range(3)
+    ]
+    kinds = [(2, 0)] * 120 + [(1, 0)] * 340 + [(1, 1)] * 15
+    done.state.claims = [claim(n, *kind) for n, kind in enumerate(kinds)]
+    palette = pick_palette("dark", {})
+    console = Console(width=width, theme=palette.rich())
+    lines = console.render_lines(summary(done, palette, UNICODE, width=width), pad=False)
+    rows = ["".join(part.text for part in line) for line in lines]
+    counts = [done.state.count(kind) for kind in ("confirmed", "single", "disputed")]
+    assert min(counts) > 0 and sum(counts) == 475
+    for count, kind in zip(counts, ("confirmed", "single", "disputed"), strict=True):
+        assert f"{count} {kind}" in "\n".join(rows)
+    if width >= 73:
+        assert next(row for row in rows if "confirmed" in row).endswith("disputed")
 
 
 def test_the_card_leaves_out_what_was_not_counted() -> None:

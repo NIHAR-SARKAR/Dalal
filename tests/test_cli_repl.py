@@ -187,7 +187,7 @@ async def test_mode_command() -> None:
     assert "asks before every tool" in await rig.send("/mode")
     assert await rig.send("/mode") == ""  # Esc changes nothing
     assert str(rig.repl.agent.policy.mode) == "approve"
-    assert "auto: runs everything" in await rig.send("/mode auto")
+    assert "auto: runs tools, but still asks about commands" in await rig.send("/mode auto")
     assert rig.repl.agent.policy.mode is Mode.AUTO
     assert "Unknown mode" in await rig.send("/mode nope")
     assert rig.repl.agent.policy.mode is Mode.AUTO

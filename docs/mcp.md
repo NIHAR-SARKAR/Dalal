@@ -122,7 +122,7 @@ time. To be asked less:
   asking, and all others still ask. Use this only for servers you trust to be honest.
 - Start with `dalal -admin` and answer **Always** once per tool. That is kept for later chats in
   [admin mode](guide.md#admin-mode).
-- `/mode auto` runs everything in this chat. `/mode approve` asks for everything.
+- `/mode auto` runs all MCP tools in this chat without a question. `/mode approve` asks for everything.
 
 ## Use fewer tokens
 The descriptions of all tools normally go with every message, and a large server can add thousands of

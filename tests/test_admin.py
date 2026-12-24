@@ -82,6 +82,28 @@ async def test_everything_asks_nothing_until_admin_ends(tmp_path: Path) -> None:
     assert any(NO_ADMIN_NOTE in m.text for m in last)
 
 
+async def test_commands_are_asked_about_after_everything_and_always(tmp_path: Path) -> None:
+    def turn(name: str, **args: Any) -> list[Any]:
+        return [reply("", call(name, **args)), reply("ok")]
+
+    script = [
+        *turn("write"),
+        *turn("execute", command="a"),
+        *turn("execute", command="a"),
+        *turn("execute", command="b"),
+        *turn("write"),
+    ]
+    rig = rig_with(tmp_path, *script, answers=("Everything", "Always", "No"))
+    rig.tools.commands = frozenset({"execute"})
+    await rig.send("/admin on")
+    for text in ("one", "two", "again", "three", "four"):
+        await rig.send(text)
+    # "a" ran twice after one question, "b" was asked about and refused, and write never again.
+    assert [name for name, _ in rig.tools.calls] == ["write", "execute", "execute", "write"]
+    assert rig.prompts.answers == [] and rig.repl.admin_tools.names() == []
+    assert "Commands (shell) are always asked about" in await rig.send("/admin list")
+
+
 async def test_the_origin_of_an_mcp_tool_is_its_server(tmp_path: Path) -> None:
     rig = rig_with(tmp_path)
     assert isinstance(rig.repl.mcp, McpManager)

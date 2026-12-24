@@ -38,6 +38,8 @@ _PAGE_MS = 30_000
 _ACT_MS = 10_000
 _SETTLE_MS = 3_000
 _SAVE_SECONDS = 2.0
+_TAB_SECONDS = 5.0
+"""A busy computer can take long to open a tab."""
 _URL = re.compile(r"https?://[^\s<>\"'`)\]]+", re.IGNORECASE)
 _REF = re.compile(r"(?:f\d+)?e\d+")
 
@@ -75,6 +77,7 @@ _TEXT = """
     return [all.slice(before) + '\\n\\n[Above this on the page:]\\n' + all.slice(0, before)];
 }
 """
+_OPENS_TAB = "element => !!element.closest('a[target=_blank]')"
 _LINKS = "links => links.slice(0, 2000).map(link => link.href)"
 
 
@@ -102,6 +105,7 @@ class Browser:
         self._browser: Program | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._tab_opened = asyncio.Event()
         self._saver: asyncio.Task[None] | None = None
         self._text = ""
         self._snapshot = ""
@@ -205,7 +209,7 @@ class Browser:
     async def act(self, action: Action, ref: str = "", text: str = "") -> str:
         """Do one thing on the page. Returns how the page looks then."""
         async with self._ready() as page:
-            before = page.url
+            before, new_tab = page.url, False
             if action == "back":
                 await page.go_back(wait_until="domcontentloaded", timeout=_PAGE_MS)
             elif action == "press":
@@ -215,12 +219,18 @@ class Browser:
                     raise BrowserError(f"{ref!r} is not a reference such as e12.")
                 target = page.locator(f"aria-ref={ref}")
                 if action == "click":
+                    with contextlib.suppress(Exception):  # the click tells what is wrong
+                        new_tab = await target.evaluate(_OPENS_TAB, timeout=1000)
+                    self._tab_opened.clear()
                     await target.click(timeout=_ACT_MS)
                 elif action == "choose":
                     await target.select_option(label=text, timeout=_ACT_MS)
                 else:
                     await target.fill(text, timeout=_ACT_MS)
             await asyncio.sleep(0.2)  # a click may only now start to load another page
+            if new_tab:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._tab_opened.wait(), _TAB_SECONDS)
             page = self._page or page  # or have opened a new tab
             await self._settle(page)
             await self._stay_outside(page, before)
@@ -323,6 +333,7 @@ class Browser:
 
     def _new_tab(self, page: Page) -> None:
         self._page = page
+        self._tab_opened.set()
 
     async def _go(self, page: Page, url: str) -> Response | None:
         try:

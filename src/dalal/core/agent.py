@@ -389,7 +389,7 @@ class Agent:
             )
         request = ToolRequest(call_id=call.id, name=call.name, args=call.args, check=check)
         finding = self.guard.look_at_call(request)
-        if finding is not None and self.policy.mode is not Mode.ADMIN:
+        if finding is not None and (check.always_ask or self.policy.mode is not Mode.ADMIN):
             request = dataclasses.replace(request, finding=finding)
         verdict = self.policy.evaluate(request)
         if verdict is Verdict.ASK:

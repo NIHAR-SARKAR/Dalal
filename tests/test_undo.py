@@ -133,7 +133,10 @@ async def test_later_changes_are_not_lost_without_asking(tmp_path: Path) -> None
     calls = [call("write_file", n, path=f"{n}.txt", content="x") for n in ("a", "b")]
     shell = call("shell", "c", command="echo hi")
     rig = chat(
-        tmp_path, reply("", *calls, shell), reply("done"), answers=("Yes", "No", "No", "Yes")
+        tmp_path,
+        reply("", *calls, shell),
+        reply("done"),
+        answers=("Yes", "Yes", "No", "No", "Yes"),  # the first one is for the command
     )
     await rig.send("go")
     put(tmp_path, "a.txt", b"mine")

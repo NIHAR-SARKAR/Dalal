@@ -187,7 +187,7 @@ async def test_cls_keeps_the_conversation(tmp_path: Path) -> None:
     for text in ("/cls", "cls", "CLS"):
         shown = await rig.send(text)
         assert shown.startswith("\x1b[2J\x1b[3J\x1b[H")
-        assert "ready" in shown and "continued" in shown and "one" not in shown
+        assert "D A L A L" in shown and "continued" in shown and "one" not in shown
     assert len(rig.repl.session.messages) == 2 and len(rig.providers[0].requests) == 1
 
 

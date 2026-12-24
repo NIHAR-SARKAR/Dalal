@@ -9,7 +9,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +51,7 @@ class ProcessResult:
 
 
 async def run_process(
-    argv: Sequence[str],
+    argv: Sequence[str] | str,
     *,
     cwd: Path,
     timeout: float,  # noqa: ASYNC109 - expiry returns a result instead of raising
@@ -59,12 +59,16 @@ async def run_process(
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
 ) -> ProcessResult:
-    """Run `argv`, returning combined stdout and stderr.
+    """Run `argv`, returning combined stdout and stderr. A single text is a line for cmd.
 
     The process and its children are killed on timeout and on cancellation.
     """
-    process = await asyncio.create_subprocess_exec(
-        *argv,
+    line = isinstance(argv, str)
+    start: Callable[..., Awaitable[asyncio.subprocess.Process]] = (
+        asyncio.create_subprocess_shell if line else asyncio.create_subprocess_exec
+    )
+    process = await start(
+        *([argv] if line else argv),
         cwd=cwd,
         env=env,
         stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,

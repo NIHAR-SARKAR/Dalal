@@ -31,6 +31,8 @@ ArgsT = TypeVar("ArgsT", bound=ToolArgs)
 class Tool(ABC, Generic[ArgsT]):
     name: ClassVar[str]
     risk: ClassVar[Risk]
+    always_ask: ClassVar[bool] = False
+    """Whether the user is asked before every call, in every mode."""
     args_type: type[ArgsT]
 
     def __init__(self, workspace: Workspace) -> None:
@@ -79,7 +81,7 @@ class BuiltinTools:
                 preview = Preview(preview.title, f"{target}\n\n{body}")
         else:
             preview = await tool.preview(parsed)
-        return ToolCheck(tool.risk, preview, tool.session_key(parsed), outside)
+        return ToolCheck(tool.risk, preview, tool.session_key(parsed), outside, tool.always_ask)
 
     async def call(
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()

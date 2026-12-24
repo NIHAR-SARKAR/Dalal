@@ -1,6 +1,6 @@
-"""The card at the end of a research: the robot, and what the research took and found.
+"""The card at the end of a research: the logo, and what the research took and found.
 
-The bars grow and the numbers count up. Like every effect, it is a pure function of the time.
+The squares fill up and the numbers count up. Like every effect, it is a pure function of the time.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from rich.text import Text
 
 from dalal.cli.animations import flip, gradient, mix, play, scrambled
 from dalal.cli.effects import reveal
-from dalal.cli.home import ROBOT_WIDTH, Eyes, robot
+from dalal.cli.home import LOGO_WIDTH, logo
 from dalal.cli.render import describe_usage, safe_text, short_number
 from dalal.cli.theme import Glyphs, Palette
 from dalal.research.model import Research
@@ -23,10 +23,11 @@ SECONDS = 1.8
 _WIDTH = 72
 _NAME, _NUMBER = 12, 6
 _TITLE = "RESEARCH COMPLETE"
-_MARKS, _MARKS_ASCII = "█▓▒", "#=."
-"""One for each part, so that a bar can be read without colours."""
-_KEY = "■"
-"""In the legend, whose order is that of the bar. A block there would join the bars around it."""
+_SQUARES, _FEWEST = 14, 6
+"""So many squares a row has, and the fewest that still say something."""
+_MARKS, _MARKS_ASCII = "■■■", "#=."
+"""One for each part: bright for the first one, dark for the second, red for the third."""
+_TO_COME, _TO_COME_ASCII = "□", "-"
 
 
 @dataclass(frozen=True)
@@ -84,21 +85,21 @@ def rows(research: Research, palette: Palette) -> list[Row]:
             "tool calls",
             (
                 Part(tally.searches, _many(tally.searches, "search", "searches"), strong),
-                Part(tally.opened, _many(tally.opened, "page opened", "pages opened"), weak),
+                Part(tally.opened, _many(tally.opened, "page", "pages"), weak),
             ),
         ),
         Row(
             "sources",
             (
                 Part(len(state.sources) - extracts, "read", strong),
-                Part(extracts, "only as extract", weak),
+                Part(extracts, _many(extracts, "extract", "extracts"), weak),
             ),
         ),
         Row(
             "statements",
             (
                 Part(state.count("confirmed"), "confirmed", strong),
-                Part(state.count("single"), "from one website", weak),
+                Part(state.count("single"), "single", weak),
                 Part(state.count("disputed"), "disputed", "error"),
             ),
         ),
@@ -113,9 +114,21 @@ def summary(
     width = max(24, min(_WIDTH, width - 1))
     edge = gradient(glyphs.full * round(width * _ease(done / 0.3)), palette)
     lines = [edge, *_head(research, palette, glyphs, width, done), Text()]
-    for number, row in enumerate(rows(research, palette)):
+    listed = rows(research, palette)
+    left = 2 + _NAME + _NUMBER + 2
+    longest = max((_details(row, glyphs, 1.0, 0, _WIDTH)[0].cell_len for row in listed), default=0)
+    squares = min(_SQUARES, width - left - 2 - longest)
+    beside = squares >= _FEWEST
+    if not beside:  # a narrow window: the details go below
+        squares = max(4, min(_SQUARES, width - left))
+    for number, row in enumerate(listed):
         shown = _ease((done - 0.25 - 0.1 * number) / 0.4)
-        lines += _bar(row, palette, glyphs, width, shown, number)
+        line = _squares(row, palette, glyphs, squares, shown, number)
+        details = _details(row, glyphs, shown, number, _WIDTH if beside else width - 4)
+        if beside:
+            lines.append(line.append("  ").append_text(details[0]))
+        else:
+            lines += [line, *(Text("    ").append_text(detail) for detail in details)]
     lines.append(edge)
     for line in lines:
         line.rstrip()
@@ -133,15 +146,12 @@ def _head(
         first, last = max(0, middle - 1), max(0, middle + 2)
         title.stylize(Style(color=palette.shine, bold=True), first, last)
     words = [
-        Text(),
         title,
         Text(safe_text(" ".join(research.topic.split())), "bold"),
         Text(_took(research, glyphs), "muted"),
     ]
-    beside = width >= ROBOT_WIDTH + 34
-    if not beside:
-        words = words[1:]
-    room = width - (ROBOT_WIDTH + 5 if beside else 2)
+    beside = width >= LOGO_WIDTH + 34
+    room = width - (LOGO_WIDTH + 5 if beside else 2)
     for line in words:
         line.truncate(room, overflow="crop" if glyphs.ascii_only else "ellipsis")
     words = [
@@ -150,28 +160,25 @@ def _head(
     ]
     if not beside:
         return [Text("  ").append_text(line) for line in words]
-    eyes: Eyes = "happy" if done >= 0.8 else "shut" if 0.5 <= done < 0.58 else "open"
-    body = robot(palette, ascii_only=glyphs.ascii_only, eyes=eyes)
+    mark = logo(palette, ascii_only=glyphs.ascii_only, blink=0.8 <= done < 0.9)
     return [
         Text("  ")
         .append_text(flip(part, done / 0.3, palette, row=n, ascii_only=glyphs.ascii_only))
         .append("   ")
         .append_text(line)
-        for n, (part, line) in enumerate(zip(body, words, strict=True))
+        for n, (part, line) in enumerate(zip(mark, words, strict=True))
     ]
 
 
-def _bar(
-    row: Row, palette: Palette, glyphs: Glyphs, width: int, shown: float, number: int
-) -> list[Text]:
-    """The name, the number and the bar, and below it what its parts mean."""
-    left = 2 + _NAME + _NUMBER + 2
-    size = max(4, width - left - 2)
-    filled = round(size * shown)
-    marks = _MARKS_ASCII if glyphs.ascii_only else _MARKS
+def _squares(
+    row: Row, palette: Palette, glyphs: Glyphs, size: int, shown: float, number: int
+) -> Text:
+    """The name, the number, and squares that show how it is made up."""
     name = scrambled(f"{row.name:<{_NAME}}", shown * 2, row=number)
     line = Text("  ").append(name if shown else " " * _NAME, "primary")
     line.append(f"{short_number(round(row.total * shown)):>{_NUMBER}}  ", "bold")
+    marks = _MARKS_ASCII if glyphs.ascii_only else _MARKS
+    filled = round(size * shown)
     column = 0
     cells = shares([part.amount for part in row.parts], size)
     for part, mark, wide in zip(row.parts, marks, cells, strict=False):
@@ -179,20 +186,24 @@ def _bar(
         column += wide
     if 0 < shown < 1 and filled:
         line.stylize(Style(color=palette.shine, bold=True), len(line) - 1)
-    line.append(glyphs.empty * (size - filled), "muted")
-    indent = left if width >= _WIDTH else 4
-    legend = [Text(" " * indent)]
-    keys = marks if glyphs.ascii_only else _KEY * len(marks)
-    for part, mark in zip(row.parts, keys, strict=False):
+    to_come = _TO_COME_ASCII if glyphs.ascii_only else _TO_COME
+    return line.append(to_come * (size - filled), "muted")
+
+
+def _details(row: Row, glyphs: Glyphs, shown: float, number: int, room: int) -> list[Text]:
+    """What the parts are, in the colours of the squares. It keeps its size while it appears."""
+    lines = [Text()]
+    for place, part in enumerate(row.parts):
         if not part.amount:
             continue
         text = f"{short_number(part.amount)} {part.label}"
-        if legend[-1].cell_len > indent and legend[-1].cell_len + len(text) + 2 > width:
-            legend.append(Text(" " * indent))
-        legend[-1].append(f"{mark} " if shown else "  ", part.style)
+        if lines[-1] and lines[-1].cell_len + 3 + len(text) > room:
+            lines.append(Text())
+        elif lines[-1]:
+            lines[-1].append(f" {glyphs.dot} " if shown else "   ", "muted")
         text = scrambled(text, shown, row=number) if shown else " " * len(text)
-        legend[-1].append(f"{text}  ", "muted")
-    return [line, *legend]
+        lines[-1].append(text, "muted" if place == 1 else part.style)
+    return lines
 
 
 def shares(amounts: Sequence[int], size: int) -> list[int]:

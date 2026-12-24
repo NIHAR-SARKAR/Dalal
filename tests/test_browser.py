@@ -109,7 +109,15 @@ def new_browser(tmp_path: Path, search: str = "https://example.com/?q={}") -> Br
 
 
 @real
-async def test_reading_and_using_pages(tmp_path: Path, site: str) -> None:
+async def test_reading_and_using_pages(
+    tmp_path: Path, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_once = Browser._new_tab
+
+    def late(self: Browser, page: Any) -> None:  # like a busy computer
+        asyncio.get_running_loop().call_later(1, at_once, self, page)
+
+    monkeypatch.setattr(Browser, "_new_tab", late)
     browser = new_browser(tmp_path)
     tools = BrowserTools(browser, on=True)
     try:

@@ -83,7 +83,7 @@ from dalal.storage.secrets import (
 from dalal.storage.sessions import SessionError
 from dalal.tools.memory import MemoryTools
 from dalal.tools.search import WORKER_FLAG
-from dalal.tools.shell import find_shell
+from dalal.tools.system import find_shell
 
 app = typer.Typer(
     name="dalal",

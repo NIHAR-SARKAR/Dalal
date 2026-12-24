@@ -43,7 +43,7 @@ async def run_once(
         provider,
         runtime.tools if tools is None else tools,
         approver or DenyAll(),
-        policy or PermissionPolicy(runtime.settings.mode),
+        policy or PermissionPolicy(runtime.settings.mode, attended=False),
         system=runtime.system,
         max_turns=runtime.settings.max_turns,
         context_window=runtime.settings.context_window,

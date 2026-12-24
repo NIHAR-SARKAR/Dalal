@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import platform
 import shutil
 import sys
 import time
@@ -15,6 +16,7 @@ from dalal.core.ports import ToolInputError, ToolResult
 from dalal.tools import builtin_tools, search
 from dalal.tools.process import CappedOutput, run_process
 from dalal.tools.shell import Shell, ShellArgs
+from dalal.tools.system import describe_system, find_programs, find_shell, shell_label
 from dalal.tools.workspace import Workspace
 
 WINDOWS = os.name == "nt"
@@ -53,6 +55,52 @@ async def test_shell_exit_codes(shell: Shell) -> None:
     assert failed.is_error and "[exit code 7]" in failed.content
     missing = await sh(shell, "definitely-not-a-command")
     assert missing.is_error and "definitely-not-a-command" in missing.content
+
+
+@pytest.mark.skipif(not WINDOWS, reason="cmd is part of Windows")
+async def test_cmd_keeps_its_own_rules(tmp_path: Path) -> None:
+    tool = Shell(Workspace(tmp_path))
+
+    async def cmd(command: str) -> ToolResult:
+        return await tool.run(ShellArgs(command=command, program="cmd"))
+
+    (tmp_path / "with space.txt").write_text("héllo ✓", encoding="utf-8")
+    assert (await cmd('type "with space.txt" && echo "a b" & echo %OS%')).content.split("\n") == [
+        'héllo ✓"a b" ',
+        "Windows_NT",
+    ]
+    assert "with space.txt" in (await cmd("dir /b")).content
+    failed = await cmd("exit 7")
+    assert failed.is_error and "[exit code 7]" in failed.content
+    with pytest.raises(ToolInputError, match="one line"):
+        await tool.preview(ShellArgs(command="echo a\necho b", program="cmd"))
+
+
+async def test_the_question_names_the_shell_and_missing_ones_are_explained(tmp_path: Path) -> None:
+    tools = builtin_tools(tmp_path)
+    check = await tools.check("shell", {"command": "ls"})
+    assert check.always_ask and check.preview.body == "ls"
+    assert check.preview.title == f"Run a command with {shell_label(find_shell())}"
+    other = await tools.check("shell", {"command": "ls", "program": next(iter(find_programs()))})
+    assert other.session_key != check.session_key  # "always" for one shell is not for another
+    missing = "zsh" if WINDOWS else "cmd"
+    with pytest.raises(ToolInputError, match=f"{missing} is not on this computer. There is: "):
+        await tools.check("shell", {"command": "ls", "program": missing})
+    assert not (await tools.check("write_file", {"path": "a", "content": "b"})).always_ask
+
+
+def test_the_model_learns_the_system(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    known = {"win32": "Windows 1", "darwin": "macOS ", "linux": "Linux"}
+    assert known[sys.platform] in describe_system()
+    description = Shell(Workspace(tmp_path)).description
+    assert shell_label(find_shell()) in description and ("cmd" in description) == WINDOWS
+    assert shell_label("C:/x/pwsh.exe") == "PowerShell 7" and shell_label("/bin/zsh") == "zsh"
+    if not WINDOWS:
+        release = {"PRETTY_NAME": "Kali GNU/Linux Rolling"}
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(platform, "freedesktop_os_release", lambda: release)
+        monkeypatch.setattr(platform, "release", lambda: "6.6-microsoft-standard-WSL2")
+        assert describe_system().startswith("Kali GNU/Linux Rolling, inside Windows (WSL), ")
 
 
 async def test_shell_hides_api_keys(shell: Shell, monkeypatch: pytest.MonkeyPatch) -> None:

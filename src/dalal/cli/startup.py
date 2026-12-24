@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import platform
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,7 +59,7 @@ from dalal.storage.secrets import (
 )
 from dalal.storage.sessions import SessionInfo, SessionStore
 from dalal.tools import TOOL_NAMES, builtin_tools
-from dalal.tools.shell import find_shell
+from dalal.tools.system import describe_system, find_shell, shell_label
 from dalal.tools.undo import UndoLog
 
 
@@ -432,8 +431,8 @@ async def prepare(
         notes.append(ADMIN_NOTE)
     system = build_system_prompt(
         folder=folder,
-        system=platform.system(),
-        shell=Path(find_shell()).stem,
+        system=describe_system(),
+        shell=shell_label(find_shell()),
         instructions=[*wishes, *read_user_context(cfg.user_config_dir()), *project.context],
         skills=[(s.name, s.description) for s in skills],
         about_user=known,
