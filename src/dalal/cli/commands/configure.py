@@ -5,18 +5,23 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
+from dalal.browser.tools import BrowserTools
+from dalal.cli.commands.about import profile
+from dalal.cli.commands.browser import browser
 from dalal.cli.commands.keyring import keep_key, open_system_keyring
 from dalal.cli.commands.servers import add_server, remove_server, toggle_servers
 from dalal.cli.commands.services import CUSTOM, Service, current_service, service_name, services
 from dalal.cli.commands.setup import Setup
-from dalal.cli.prompts import Cancelled, Choice, Prompts, confirm, show_heading
+from dalal.cli.prompts import Cancelled, Choice, Prompts, confirm
 from dalal.core.messages import Message
 from dalal.core.permissions import MODE_HELP, Mode
 from dalal.core.ports import ModelInfo, ProviderCompleted, ProviderError, Risk, ToolSpec
 from dalal.providers import ModelProvider
+from dalal.storage.about import About, AboutError
 from dalal.storage.config import (
     ConfigError,
     Settings,
@@ -49,9 +54,11 @@ _TEST_TOOL = ToolSpec(
 )
 
 
-async def configure(setup: Setup) -> None:
+async def configure(
+    setup: Setup, about: About | None = None, web: BrowserTools | None = None
+) -> None:
     """The menu. Esc in any step comes back here, and nothing of that step is saved."""
-    show_heading(setup.console, setup.palette, setup.glyphs, "DALAL SETUP")
+    setup.heading("DALAL SETUP")
     setup.note(f"Your settings are in {setup.config_path}")
     while True:
         settings = setup.current()
@@ -88,8 +95,14 @@ async def configure(setup: Setup) -> None:
             ]
         choices += [
             Choice(chat_settings, "Chat settings", f"{settings.mode} mode, {settings.theme} theme"),
-            Choice(None, "Done"),
         ]
+        if about is not None:
+            known = partial(profile, about=about)
+            choices.append(Choice(known, "About you", "what Dalal knows in every chat"))
+        if web is not None:
+            state = "on" if web.on and web.browser.available else "off"
+            choices.append(Choice(partial(browser, tools=web), "Browser", state))
+        choices.append(Choice(None, "Done"))
         try:
             step = await setup.prompts.select("What would you like to set up?", choices)
         except Cancelled:
@@ -100,7 +113,7 @@ async def configure(setup: Setup) -> None:
             await step(setup)
         except Cancelled:
             continue
-        except (ConfigError, SecretStoreError) as exc:
+        except (ConfigError, SecretStoreError, AboutError) as exc:
             setup.note(str(exc), "error", setup.glyphs.cross)
 
 
@@ -162,7 +175,7 @@ async def choose_model(setup: Setup) -> None:
     profiles[name] = {k: v for k, v in changes.items() if v is not None}
     save_user_config(setup.config_path, {"profiles": profiles})
     if len(profiles) > 1:
-        setup.note(f"Kept as {name}. In a chat, /profile switches between your saved models.")
+        setup.note(f"Kept as {name}. In a chat, /model switches between your saved models.")
 
 
 async def _address(setup: Setup, service: Service, current: Settings) -> str | None:
@@ -477,7 +490,7 @@ async def switch_profile(setup: Setup) -> None:
     profiles = read_profiles(setup.config_path)
     name = await setup.prompts.select(
         "Saved model",
-        _profile_choices(profiles),
+        profile_choices(profiles),
         default=active_profile(profiles, setup.current()),
         search=True,
     )
@@ -486,7 +499,7 @@ async def switch_profile(setup: Setup) -> None:
 
 async def remove_profile(setup: Setup) -> None:
     profiles = read_profiles(setup.config_path)
-    name = await setup.prompts.select("Forget which one?", _profile_choices(profiles))
+    name = await setup.prompts.select("Forget which one?", profile_choices(profiles))
     if await confirm(setup.prompts, f"Forget {name}?", default=False):
         raw = dict(read_config(setup.config_path)["profiles"])
         del raw[name]
@@ -494,7 +507,7 @@ async def remove_profile(setup: Setup) -> None:
         setup.note(f"Forgot {name}. Nothing changes in open chats.", "primary", setup.glyphs.tick)
 
 
-def _profile_choices(profiles: Mapping[str, Settings]) -> list[Choice[str]]:
+def profile_choices(profiles: Mapping[str, Settings]) -> list[Choice[str]]:
     return [Choice(n, n, f"{p.model} on {service_name(p)}") for n, p in profiles.items()]
 
 
@@ -505,9 +518,9 @@ async def chat_settings(setup: Setup) -> None:
     current = setup.current()
     mode = await setup.prompts.select(
         "Permission mode",
-        [Choice(mode, str(mode), text) for mode, text in MODE_HELP.items()],
+        [Choice(m, str(m), text) for m, text in MODE_HELP.items() if m is not Mode.ADMIN],
         help="When should Dalal ask you first?",
-        default=current.mode,
+        default=current.mode if current.mode is not Mode.ADMIN else Mode.SMART,
     )
     if mode is Mode.AUTO:
         setup.note(AUTO_WARNING, "warning")

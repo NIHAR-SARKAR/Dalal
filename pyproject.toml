@@ -1,6 +1,6 @@
 [project]
 name = "dalal-agent"
-version = "0.4.1"
+version = "0.5.0"
 description = "Dalal(agent): a console AI agent and MCP client"
 readme = "README.md"
 license = "MIT"
@@ -17,6 +17,7 @@ dependencies = [
     "platformdirs>=4",
     "keyring>=25",
     "mcp>=2.3,<3",
+    "playwright>=1.66,<2",
 ]
 
 [project.urls]
@@ -77,8 +78,9 @@ type = "forbidden"
 source_modules = ["dalal.core"]
 forbidden_modules = [
     "dalal.cli", "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
-    "dalal.plugins", "dalal.recipes", "dalal.scheduler",
-    "rich", "prompt_toolkit", "typer", "anthropic", "openai", "mcp",
+    "dalal.plugins", "dalal.recipes", "dalal.scheduler", "dalal.browser", "dalal.security",
+    "dalal.research",
+    "rich", "prompt_toolkit", "typer", "anthropic", "openai", "mcp", "playwright",
 ]
 
 [[tool.importlinter.contracts]]
@@ -86,6 +88,7 @@ name = "Only the CLI imports the CLI"
 type = "forbidden"
 source_modules = [
     "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
-    "dalal.plugins", "dalal.recipes", "dalal.scheduler",
+    "dalal.plugins", "dalal.recipes", "dalal.scheduler", "dalal.browser", "dalal.security",
+    "dalal.research",
 ]
 forbidden_modules = ["dalal.cli", "rich", "prompt_toolkit", "typer"]

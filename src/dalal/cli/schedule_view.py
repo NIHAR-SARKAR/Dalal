@@ -14,6 +14,7 @@ from rich.text import Text
 from dalal.cli.animations import flip, gradient, meter, mix, spin
 from dalal.cli.render import safe_text
 from dalal.cli.theme import Glyphs, Palette
+from dalal.core.inputs import show_value
 from dalal.scheduler.permission import ALL
 from dalal.scheduler.store import Run, Task
 from dalal.scheduler.when import countdown, describe, moment_text, next_after
@@ -127,7 +128,7 @@ def _rows(
         mark, style = _outcome(glyphs, last)
         second.append(f"{mark} ", style)
         second.append(f"{_ago(now - last.started)}  ", "muted")
-    second.append(" ".join(safe_text(task.request).split()), "muted")
+    second.append(" ".join(safe_text(task.summary).split()), "muted")
     second.truncate(max(20, width - 2), overflow="ellipsis")
     return [first, second]
 
@@ -154,15 +155,25 @@ def card(
     first = next_after(task.plan, now)
     if first is not None:
         row("Next", f"{moment_text(first)}, in {countdown(first - now)}")
-    row("Do", safe_text(task.request))
+    for call in task.calls:
+        row("Run", safe_text(call.tool), "warning" if is_careful(call.tool) else "bold")
+        for name, value in call.inputs.items():
+            row("", f"{safe_text(name)}: {safe_text(show_value(value))}")
+    if task.request:
+        row("Then" if task.calls else "Do", safe_text(task.request))
     row("Folder", safe_text(task.folder))
-    body.append(f"{'May use':<8}", "muted")
-    if not task.tools:
-        body.append("no tools")
-    for number, tool in enumerate(task.tools):
-        body.append(", " if number else "")
-        body.append(tool_label(tool), "warning" if is_careful(tool) else "")
-    if any(is_careful(tool) for tool in task.tools):
+    if task.request:
+        body.append(f"{'May use':<8}", "muted")
+        body.append("" if task.tools else "no tools")
+        for number, tool in enumerate(task.tools):
+            body.append(", " if number else "")
+            body.append(tool_label(tool), "warning" if is_careful(tool) else "")
+        if task.tools:
+            body.append(f"\n{'':<8}The model works out their inputs from your words.", "muted")
+    else:
+        body.append(f"{'Then':<8}", "muted")
+        body.append("shows you the result, without the model")
+    if any(is_careful(tool) for tool in (*task.tools, *(call.tool for call in task.calls))):
         body.append("\n\nThese run without asking you, at any time.", "warning")
     for problem in problems:
         body.append(f"\n{glyphs.dot} {safe_text(problem)}", "warning")

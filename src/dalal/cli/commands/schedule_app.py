@@ -16,15 +16,24 @@ from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.text import Text
 
-from dalal.cli.animations import no_echo
+from dalal.cli.animations import busy, no_echo
 from dalal.cli.commands.scheduler import Planner, ToolList
 from dalal.cli.prompts import Cancelled, TerminalPrompts, show_heading
 from dalal.cli.render import safe_text
 from dalal.cli.schedule_view import SECONDS, board, result_panel, state_text
-from dalal.cli.startup import config_path, fail, installed_plugins, make_console, task_store
+from dalal.cli.startup import (
+    browser_tools,
+    config_path,
+    fail,
+    installed_plugins,
+    make_console,
+    task_store,
+)
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
+from dalal.mcp.manager import McpManager
 from dalal.plugins.loader import Plugins
 from dalal.plugins.tools import PluginTools
+from dalal.research.tool import research_spec
 from dalal.scheduler.runner import TICK, Runner
 from dalal.scheduler.store import Run, ScheduleError, Task
 from dalal.scheduler.when import describe, moment_text
@@ -118,7 +127,12 @@ def _with_planner(work: Callable[[Planner], Awaitable[None]], *, animate: bool) 
 
     async def start() -> None:
         listener = _Station(console, palette, glyphs, animate=False)
-        await work(_planner(console, palette, glyphs, listener.runner, plugins, animate=animate))
+        mcp = McpManager(Path.cwd().resolve(), os.environ)
+        look = (console, palette, glyphs)
+        try:
+            await work(_planner(*look, listener.runner, plugins, mcp, animate=animate))
+        finally:
+            await mcp.close()
 
     try:
         asyncio.run(start())
@@ -134,19 +148,27 @@ def _planner(
     glyphs: Glyphs,
     runner: Runner,
     plugins: Plugins,
+    mcp: McpManager,
     *,
     animate: bool,
 ) -> Planner:
+    """Starts the user's servers in `mcp` when their tools are needed. The caller closes it."""
     folder = Path.cwd().resolve()
 
     async def tools() -> ToolList:
+        web = browser_tools()
         single = [
             *await builtin_tools(folder).list_tools(),
+            *await web.list_tools(),
+            *([research_spec()] if web.on else []),
             *await PluginTools(plugins.tools).list_tools(),
         ]
-        # They are not running here, so the names of their tools are not known.
         servers = cfg.merge(cfg.read_config(config_path())).extensions
-        return ToolList(single, {name: [] for name, s in servers.items() if s.enabled})
+        on = {name: server for name, server in servers.items() if server.enabled}
+        if on and not mcp.known:
+            with busy(console, palette, glyphs, "Starting MCP servers", animate=animate):
+                await mcp.start(on)
+        return ToolList(single, {name: await mcp.tools_of(name) for name in on})
 
     return Planner(
         console,
@@ -172,11 +194,11 @@ class _Station:
         self.runner = Runner(task_store(), self)
 
     async def run(self) -> None:
-        show_heading(self._console, self._palette, self._glyphs, "SCHEDULER")
+        look = (self._console, self._palette, self._glyphs)
+        show_heading(*look, "SCHEDULER", animate=self._animate)
         if sys.stdin.isatty() and self._console.is_terminal:
-            plugins = Plugins()
-            look = (self._console, self._palette, self._glyphs)
-            await _planner(*look, self.runner, plugins, animate=self._animate).offer_missed()
+            plugins, mcp = Plugins(), McpManager(Path.cwd(), os.environ)
+            await _planner(*look, self.runner, plugins, mcp, animate=self._animate).offer_missed()
         if not self._animate:
             self._console.print("Running tasks when they are due. Ctrl+C stops.", style="muted")
             await self.runner.run()

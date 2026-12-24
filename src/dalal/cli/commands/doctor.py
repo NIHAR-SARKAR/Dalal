@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 from rich.text import Text
 
 from dalal import __version__
+from dalal.browser.tools import BrowserTools
 from dalal.cli.commands.configure import try_model
 from dalal.cli.commands.keyring import open_system_keyring
 from dalal.cli.commands.services import service_name
@@ -29,7 +30,7 @@ from dalal.cli.render import safe_text, short_number
 from dalal.core.ports import ProviderError
 from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.providers import ModelProvider
-from dalal.storage.config import ServerConfig, Settings, StdioServer
+from dalal.storage.config import ServerConfig, Settings, StdioServer, read_security
 from dalal.storage.secrets import (
     Redactor,
     SecretStoreError,
@@ -67,6 +68,7 @@ class Doctor:
         *,
         servers: Mapping[str, ServerConfig],
         ask: bool = True,
+        web: BrowserTools | None = None,
     ) -> None:
         """`servers` are the ones that may be started. In a chat, its own are looked at."""
         self._setup = setup
@@ -74,6 +76,7 @@ class Doctor:
         self._store = store
         self._servers = servers
         self._ask = ask
+        self._web = web
         self._redact = Redactor()
         self._found: list[Check] = []
 
@@ -83,19 +86,21 @@ class Doctor:
         self._report(self._saved_chats())
         if await self._model():
             self._report(self._window())
+        self._security()
+        self._browser()
         await self._mcp()
         failed = sum(c.state == "fail" for c in self._found)
         warned = sum(c.state == "warn" for c in self._found)
-        console = self._setup.console
         if failed or warned:
             parts = [
                 f"{count} {name}{'' if count == 1 else 's'}"
                 for count, name in ((failed, "problem"), (warned, "warning"))
                 if count
             ]
-            console.print(Text(f"\n  {' and '.join(parts)}.", "error" if failed else "warning"))
+            style = "error" if failed else "warning"
+            self._setup.show(Text(f"\n  {' and '.join(parts)}.", style), style)
         else:
-            console.print(Text("\n  Everything works.", "primary"))
+            self._setup.show(Text("\n  Everything works.", "primary"))
         return not failed
 
     def _report(self, check: Check) -> None:
@@ -110,7 +115,7 @@ class Doctor:
         line.append(f"{mark} ", style)
         line.append(f"{safe_text(check.name):<14}", "muted")
         line.append(self._clean(check.text), "" if check.state == "ok" else style)
-        self._setup.console.print(line)
+        self._setup.show(line, style)
         if check.fix:
             self._setup.console.print(Text(f"{'':18}{self._clean(check.fix)}", "muted"))
 
@@ -231,6 +236,30 @@ class Doctor:
             "warn",
             "size not known, so Dalal cannot make room before it is full",
             _configure("enter it"),
+        )
+
+    def _security(self) -> None:
+        if read_security(self._setup.config_path).enabled:
+            self._report(Check("security", "ok", "the check for attacks is on"))
+        else:
+            fix = "Run /security on in a chat."
+            self._report(Check("security", "warn", "the check for attacks is off", fix))
+
+    def _browser(self) -> None:
+        if self._web is None or not self._web.on:
+            return
+        program = self._web.browser.program
+        if self._web.browser.available and program is not None:
+            self._report(Check("browser", "ok", f"{program.stem}, for web pages"))
+            return
+        missing = "no browser was found" if program is None else "one part is missing"
+        self._report(
+            Check(
+                "browser",
+                "warn",
+                f"not set up: {missing}",
+                "Run /browser in a chat, or dalal browser. To do without: /browser off.",
+            )
         )
 
     async def _mcp(self) -> None:

@@ -10,15 +10,24 @@ from rich.table import Table
 from rich.text import Text
 
 from dalal.cli.commands import CommandRegistry, Handler
+from dalal.cli.commands.about import OPTIONS as ABOUT_OPTIONS
+from dalal.cli.commands.about import profile
+from dalal.cli.commands.admin import OPTIONS as ADMIN_OPTIONS
+from dalal.cli.commands.admin import admin, turn_on
+from dalal.cli.commands.browser import OPTIONS as BROWSER_OPTIONS
+from dalal.cli.commands.browser import browser
 from dalal.cli.commands.configure import (
     AUTO_WARNING,
     active_profile,
     configure,
     model_choices,
-    switch_profile,
+    profile_choices,
 )
 from dalal.cli.commands.doctor import Doctor
+from dalal.cli.commands.research import OPTIONS as RESEARCH_OPTIONS
 from dalal.cli.commands.scheduler import OPTIONS
+from dalal.cli.commands.security import OPTIONS as SECURITY
+from dalal.cli.commands.security import level_name, security
 from dalal.cli.commands.servers import manage_servers
 from dalal.cli.prompts import Cancelled, Choice, confirm, split_words
 from dalal.cli.render import safe_text
@@ -38,13 +47,17 @@ def builtin_commands() -> CommandRegistry:
     registry = CommandRegistry()
     registry.add("help", "Show commands and keys", _help)
     registry.add("configure", "Change any setting: models, MCP servers, mode, colours", _configure)
-    registry.add("profile", "Switch to a saved model: /profile [name]", _profile)
-    registry.add("model", "Another model of the same service: /model [id]", _model)
+    registry.add("profile", "What Dalal knows about you, and how it talks", _profile, ABOUT_OPTIONS)
+    registry.add("browser", "Search the web, sign in, or turn it off", _browser, BROWSER_OPTIONS)
+    registry.add("model", "Another model, or a saved one: /model [name]", _model)
     registry.add("mode", "Choose when to ask: /mode [name]", _mode)
+    registry.add("admin", "Run everything: /admin [on|off|list|forget]", admin, ADMIN_OPTIONS)
+    registry.add("security", "The check for attacks: on, off, log, try", security, SECURITY)
     registry.add("tools", "List the tools", _tools)
     registry.add("mcp", "See, add, restart or switch MCP servers", _mcp)
     registry.add("skills", "List skills, or load one: /skills [name]", _skills)
     registry.add("recipe", "List recipes, or run one: /recipe [name] [key=value]", _recipe)
+    registry.add("research", "Research a topic, with a report", _research, RESEARCH_OPTIONS)
     registry.add("scheduler", "Plan tasks for later, and see them", _scheduler, OPTIONS)
     registry.add("compact", "Summarise the conversation to free up space", _compact)
     registry.add("undo", "Put back the files that the last request changed", _undo)
@@ -86,7 +99,7 @@ def _plugin_handler(command: PluginCommand) -> Handler:
             await command.handler(_Context(repl), rest)
         except Exception as exc:
             message = f"Plugin {command.plugin} failed: {type(exc).__name__}: {exc}"
-            repl.console.print(safe_text(message), style="error", markup=False)
+            repl.show(safe_text(message), "error")
 
     return run
 
@@ -107,62 +120,75 @@ async def _help(repl: Repl, _: str) -> None:
         ("Esc, Ctrl+C", "Cancel the current turn"),
         ("Ctrl+D", "Leave"),
     ]
-    repl.console.print(_rows(rows))
+    repl.show(_rows(rows))
 
 
 def _say(repl: Repl, text: str) -> None:
-    repl.console.print(safe_text(text), style="muted", markup=False)
+    repl.show(safe_text(text), "muted")
 
 
 async def _scheduler(repl: Repl, rest: str) -> None:
     await repl.planner.command(rest)
 
 
+async def _research(repl: Repl, rest: str) -> None:
+    await repl.desk.command(rest)
+
+
 async def _configure(repl: Repl, _: str) -> None:
-    await configure(repl.setup)
+    await configure(repl.setup, repl.about, repl.browser)
 
 
-async def _profile(repl: Repl, name: str) -> None:
-    profiles = read_profiles(repl.setup.config_path)
-    if not profiles:
-        _say(repl, "No saved models yet. /configure saves each one you set up.")
-    elif not name:
-        await switch_profile(repl.setup)
-    elif name in profiles:
-        await repl.use(profiles[name].profile)
-        _say(repl, f"Now using {name}: {repl.settings.model}, for this chat.")
-    else:
-        known = ", ".join(profiles)
-        repl.console.print(
-            safe_text(f"No saved model called {name}. There are: {known}."),
-            style="error",
-            markup=False,
-        )
+async def _profile(repl: Repl, rest: str) -> None:
+    if rest in read_profiles(repl.setup.config_path):
+        _say(repl, f"/profile is about you now. For a saved model, use /model {rest}.")
+        return
+    await profile(repl.setup, repl.about, rest)
+
+
+async def _browser(repl: Repl, rest: str) -> None:
+    if repl.browser is not None:
+        await browser(repl.setup, repl.browser, rest)
 
 
 async def _model(repl: Repl, name: str) -> None:
-    if not name:
-        try:
-            with repl.busy("Asking for the models"):
-                models = await repl.provider.list_models()
-        except ProviderError as exc:
-            repl.console.print(
-                f"{exc} Now using {repl.provider.model}. To change it: /model NAME",
-                style="warning",
-                markup=False,
-            )
-            return
-        chosen = await repl.prompts.select(
-            "Model",
-            model_choices(models),
-            default=next((m for m in models if m.id == repl.provider.model), None),
-            search=True,
-            other=ModelInfo,
-        )
-        await repl.setup.save(await repl.model_changes(chosen.id), f"Model: {chosen.id}")
+    """A saved model, or another one of the same service."""
+    profiles = read_profiles(repl.setup.config_path)
+    if name in profiles:
+        await repl.use(profiles[name].profile)
+        _say(repl, f"Now using {name}: {repl.settings.model}, for this chat.")
         return
-    await repl.use(await repl.model_changes(name))
-    _say(repl, f"Model: {name}, for this chat.")
+    if name:
+        await repl.use(await repl.model_changes(name))
+        _say(repl, f"Model: {name}, for this chat.")
+        return
+    models: list[ModelInfo] = []
+    try:
+        with repl.busy("Asking for the models"):
+            models = await repl.provider.list_models()
+    except ProviderError as exc:
+        text = f"{exc} Now using {repl.provider.model}. To change it: /model NAME"
+        repl.show(text, "warning")
+    active = active_profile(profiles, repl.settings)
+    saved = profile_choices(profiles)
+    if not models and not saved:
+        return
+    choices: list[Choice[str | ModelInfo]] = [
+        Choice(c.value, c.label, f"{'in use' if c.value == active else 'saved'}: {c.hint}")
+        for c in saved
+    ]
+    choices += [Choice(c.value, c.label, c.hint) for c in model_choices(models)]
+    chosen = await repl.prompts.select(
+        "Model",
+        choices,
+        default=next((m for m in models if m.id == repl.provider.model), None),
+        search=True,
+        other=ModelInfo,
+    )
+    if isinstance(chosen, str):
+        await repl.setup.save(profiles[chosen].profile, f"Now using {chosen}")
+        return
+    await repl.setup.save(await repl.model_changes(chosen.id), f"Model: {chosen.id}")
 
 
 async def _mode(repl: Repl, name: str) -> None:
@@ -171,7 +197,10 @@ async def _mode(repl: Repl, name: str) -> None:
             mode = Mode(name)
         except ValueError:
             known = ", ".join(MODE_HELP)
-            repl.console.print(f"Unknown mode: {name}. Use {known}.", style="error", markup=False)
+            repl.show(f"Unknown mode: {name}. Use {known}.", "error")
+            return
+        if mode is Mode.ADMIN:
+            await turn_on(repl)
             return
         await repl.use({"mode": str(mode)})
         _say(repl, f"{mode}: {MODE_HELP[mode]}, for this chat.")
@@ -181,6 +210,9 @@ async def _mode(repl: Repl, name: str) -> None:
         [Choice(m, str(m), text) for m, text in MODE_HELP.items()],
         default=repl.settings.mode,
     )
+    if mode is Mode.ADMIN:  # never saved
+        await turn_on(repl)
+        return
     if mode is Mode.AUTO:
         repl.setup.note(AUTO_WARNING, "warning")
     await repl.setup.save({"mode": str(mode)}, f"{mode}: {MODE_HELP[mode]}")
@@ -201,10 +233,10 @@ async def _tools(repl: Repl, _: str) -> None:
             for spec in await repl.mcp.tools_of(status.name)
             if spec.name not in shown
         ]
-    repl.console.print(_rows(rows))
+    repl.show(_rows(rows))
     if later:
         _say(repl, "\nThe model sees only the names of these, and looks up the rest when needed:")
-        repl.console.print(_rows(later))
+        repl.show(_rows(later))
 
 
 async def _mcp(repl: Repl, _: str) -> None:
@@ -217,28 +249,28 @@ async def _skills(repl: Repl, name: str) -> None:
             message, style = f"{name} goes with your next message.", "muted"
         else:
             message, style = f"No skill called {safe_text(name)}.", "error"
-        repl.console.print(message, style=style, markup=False)
+        repl.show(message, style)
     elif repl.skills:
         rows = [(s.name, safe_text(s.description)) for s in repl.skills.values()]
-        repl.console.print(_rows(rows))
+        repl.show(_rows(rows))
     else:
-        repl.console.print("No skills found.", style="muted")
+        repl.show("No skills found.", "muted")
 
 
 async def _recipe(repl: Repl, rest: str) -> None:
     if not rest:
         rows = [(f.recipe.name, safe_text(f.recipe.description)) for f in repl.recipes]
         if rows:
-            repl.console.print(_rows(rows))
+            repl.show(_rows(rows))
         else:
-            repl.console.print("No recipes found.", style="muted")
+            repl.show("No recipes found.", "muted")
         return
     try:
         text = await _fill_recipe(repl, rest)
     except RecipeError as exc:
-        repl.console.print(safe_text(str(exc)), style="error", markup=False)
+        repl.show(safe_text(str(exc)), "error")
     except Cancelled:
-        repl.console.print("Cancelled.", style="muted")
+        repl.show("Cancelled.", "muted")
     else:
         await repl.send(text)
 
@@ -297,7 +329,7 @@ async def _undo(repl: Repl, _: str) -> None:
         if not change.is_as_left():
             changed_since.append(change)
             action, style = f"{action}, but it was changed again since", "warning"
-        repl.console.print(Text(f"  {safe_text(names[change.path])}  {action}", style))
+        repl.show(Text(f"  {safe_text(names[change.path])}  {action}", style), style)
     if turn.other_tools:
         tools = safe_text(", ".join(turn.other_tools))
         repl.setup.note(f"It also used {tools}. What that changed is not undone.", "warning")
@@ -333,8 +365,9 @@ async def _compact(repl: Repl, _: str) -> None:
 async def _status(repl: Repl, _: str) -> None:
     total = repl.session.total_usage
     window = repl.settings.context_window
+    guard = repl.agent.guard
     profiles = read_profiles(repl.setup.config_path)
-    repl.console.print(
+    repl.show(
         _rows(
             [
                 ("saved as", active_profile(profiles, repl.settings) or "not saved"),
@@ -342,6 +375,7 @@ async def _status(repl: Repl, _: str) -> None:
                 ("server", repl.settings.effective_base_url),
                 ("model", repl.provider.model),
                 ("mode", str(repl.agent.policy.mode)),
+                ("security", level_name(guard.threshold) if guard.enabled else "check is off"),
                 ("folder", str(repl.folder)),
                 ("context", f"{repl.context_label()} of {window or 'an unknown limit'}"),
                 (
@@ -381,12 +415,12 @@ def _ago(seconds: float) -> str:
 
 
 async def _doctor(repl: Repl, _: str) -> None:
-    await Doctor(repl.setup, repl.settings, repl.store, servers={}).run()
+    await Doctor(repl.setup, repl.settings, repl.store, servers={}, web=repl.browser).run()
 
 
 async def _clear(repl: Repl, _: str) -> None:
     repl.new_session()
-    repl.console.print("Started a new conversation.", style="muted")
+    repl.show("Started a new conversation.", "muted")
 
 
 async def _cls(repl: Repl, _: str) -> None:
@@ -401,7 +435,7 @@ async def _theme(repl: Repl, name: str) -> None:
         await repl.setup.save({"theme": name}, f"Theme: {name}")
         return
     if name not in {"auto", "dark", "light"}:
-        repl.console.print("Use /theme auto, /theme dark or /theme light.", style="warning")
+        repl.show("Use /theme auto, /theme dark or /theme light.", "warning")
         return
     await repl.use({"theme": name})
     _say(repl, f"Theme: {name}, for this chat.")

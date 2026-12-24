@@ -60,7 +60,7 @@ class SchedulerTools:
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
         assert self.arrange is not None
-        return ToolResult(await self.arrange(_parse(args)))
+        return ToolResult(await self.arrange(_parse(args)), is_trusted=True)
 
 
 def _parse(args: dict[str, Any]) -> SchedulerArgs:

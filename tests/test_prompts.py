@@ -17,6 +17,7 @@ from dalal.cli.prompts import (
     Choice,
     Menu,
     TerminalPrompts,
+    Tree,
     confirm,
     menu_text,
     show_heading,
@@ -77,6 +78,44 @@ async def test_select_many() -> None:
     assert answer == [] and "Fruit  none" in printed
 
 
+RIGHT, LEFT = "\x1b[C", "\x1b[D"
+SERVER = Choice("chai__*", "chai", "3 tools", inside=(Choice("chai__scan", "scan", "look at ports"),
+    Choice("chai__report", "report"), Choice("chai__stop", "stop")))  # fmt: skip
+FILES = Choice("Files", "Files", inside=(Choice("read", "read"), Choice("write", "write")),
+    whole=False)  # fmt: skip
+TOOLS = [FILES, SERVER, Choice("shell", "shell")]
+
+
+@pytest.mark.parametrize(
+    ("keys", "chosen", "expected"),
+    [
+        (DOWN + " \r", [], ["chai__*"]),  # all of a server, also what it adds later
+        (" \r", [], ["read", "write"]),
+        (DOWN + "\r" + DOWN + " \r", [], ["chai__scan"]),  # the first Enter opens it
+        (DOWN + RIGHT + DOWN * 2 + " " + LEFT + "\r", [], ["chai__report"]),
+        (DOWN + RIGHT + DOWN + " \r", ["chai__*"], ["chai__report", "chai__stop"]),
+        ("port \r", ["read"], ["read", "chai__scan"]),  # typing searches in all
+        ("\r\r", ["read", "write"], ["read", "write"]),
+        (DOWN * 2 + " \r", ["read", "chai__stop"], ["read", "chai__stop", "shell"]),
+    ],
+)
+async def test_a_list_that_opens(keys: str, chosen: list[str], expected: list[str]) -> None:
+    answer, _ = await press(keys, lambda p: p.select_many("Tools", TOOLS, chosen=chosen))
+    assert answer == expected
+
+
+def test_a_list_that_opens_says_what_is_in_it() -> None:
+    menu = Tree(TOOLS, ["chai__scan"])
+    text = fragment_list_to_text(menu_text(menu, "Tools", "", DARK, ASCII, 9.0))
+    assert "1 of 3" in text and "scan" not in text and "> open" in text and text.isascii()
+    menu.move(1)
+    menu.fold(True)
+    text = fragment_list_to_text(menu_text(menu, "Tools", "", DARK, ASCII, 9.0))
+    assert "* scan" in text and "o report" in text
+    menu.toggle()
+    assert "all 3" in fragment_list_to_text(menu_text(menu, "Tools", "", DARK, ASCII, 9.0))
+
+
 @pytest.mark.parametrize("key", ["\x1b", "\x03", "\x04"])
 async def test_leaving_a_question(key: str) -> None:
     asks: list[Callable[[TerminalPrompts], Awaitable[Any]]] = [
@@ -128,7 +167,8 @@ def test_rows_appear_one_after_another() -> None:
     menu = Menu(FRUIT)
     first = fragment_list_to_text(menu_text(menu, "Pick", "", DARK, ASCII, 0.0))
     last = fragment_list_to_text(menu_text(menu, "Pick", "", DARK, ASCII, 1.0))
-    assert "apple" in first and "banana" not in first and "banana" in last
+    assert "apple" not in first and "apple" in last and "banana" in last
+    assert first.split("\n")[3].strip() == ""  # the second row has not begun
     assert first.count("\n") == last.count("\n")
 
 

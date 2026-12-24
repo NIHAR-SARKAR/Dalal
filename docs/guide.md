@@ -1,0 +1,140 @@
+# Using Dalal(agent)
+[Back to the README](../README.md)
+
+## First start
+The first `dalal` asks for a model, then opens the chat. Later starts go straight to the chat, which
+begins with the model, the folder, the chat's id, the mode and what is loaded. MCP servers start in
+the background, so you can type at once: the first message waits for them, and a line says when
+they are ready.
+
+![The first start asks which service runs your model](../assets/setup.png)
+
+![The start of a chat, with the model, the folder and the mode](../assets/home.png)
+
+The bar at the bottom shows how full the model's context is, then the model, the mode and the
+folder. The gauge turns amber at 60% and red at 80%, when Dalal summarises the chat to make room.
+It needs to know the context window, which `dalal configure` asks for if the server does not say.
+
+| Key | What it does |
+| --- | --- |
+| Enter | sends the message, or chooses in a list |
+| Alt+Enter | starts a new line |
+| Up and Down | move in a list |
+| Letters | search a long list, or jump to a choice, such as `y` for yes |
+| Space | ticks a row where you can choose several |
+| Esc or Ctrl+C | cancels the turn or the question |
+| Ctrl+D | leaves the chat |
+
+In the chat, type `/` for commands:
+
+| Command | What it does |
+| --- | --- |
+| `/configure` | changes any setting without leaving the chat |
+| `/profile` | what Dalal knows about you, and how it talks, see [About you](profile.md) |
+| `/security` | the check for attacks and dangerous commands, see [Security check](security.md) |
+| `/browser` | sets up web pages, signs in, searches, see [Search and browser](browser.md) |
+| `/research` | researches a topic in rounds and writes a report, see [Research](research.md) |
+| `/model` | another model, or one you saved, such as from Azure to Ollama |
+| `/mode`, `/theme` | when to ask, and the colours |
+| `/mcp` | shows [MCP servers](mcp.md): see their tools, restart, turn on or off, add one |
+| `/tools`, `/skills`, `/recipe` | what the model can use |
+| `/scheduler` | plans tasks for later and shows them, see [Scheduled tasks](scheduler.md) |
+| `/undo` | puts back the files that the last request changed |
+| `/doctor` | looks for problems with the setup |
+| `/status` | settings and token use |
+| `/compact` | shortens the conversation to a summary |
+| `/resume` | goes on with an earlier chat of this folder |
+| `/cls`, or just `cls` | clears the screen, shows the start view again and keeps the conversation |
+| `/clear` | starts a new conversation |
+| `/help`, `/exit` | all commands and keys, and leaving |
+
+When you choose from a list, Dalal asks whether the change is for this chat only or also for new
+ones. With a value, such as `/mode auto` or `/model Azure`, it is for this chat only.
+
+In the terminal: `dalal`, `run`, `session`, `scheduler`, `configure`, `mcp`, `skills`, `recipe`, `plugins`,
+`profile`, `browser`, `info` and `doctor`. Add `--help` to any of them. Options for a chat: `--provider`, `--model`, `--mode`, `--theme`
+and `--no-anim`, which turns all animation off. Setting `NO_COLOR` turns the colours off.
+
+**Files.** Type `@` and part of a name, and press Enter to take the first match: `explain @src/app.py`.
+Dalal sends the file's text with your message, so the model does not have to look for it. This works
+for text files inside the folder. Put quotes around a name with spaces: `@"my notes.txt"`.
+
+**Undo.** `/undo` lists the files that your last request changed and puts them back once you agree.
+Use it again to go back one request further. It asks separately about a file that changed again
+since. It cannot undo what shell commands, MCP servers or plugins did, and it forgets everything
+when you leave Dalal, so keep using Git for work that matters.
+
+**Tokens.** A line after each reply says how many tokens went in and out. Every tool the model uses
+sends the conversation again, so the first number can be much larger than your message. The part
+"from cache" usually costs less. Dalal does not show money, because it does not know your prices.
+
+**Fewer tokens.** Every message carries the descriptions of all tools. To keep that small, Dalal sends
+only the names of a large MCP server's tools, and the model looks up the ones it needs. The first use
+of a tool then takes one more step. If your model does not find its tools, choose the server in `/mcp`
+and then "Send tool details every time". Turning off servers you do not need helps too.
+
+**When something does not work,** run `/doctor`, or `dalal doctor` if the chat does not open. It
+checks the key, the address, the model and each MCP server, and says how to fix what is wrong. It
+asks before it sends a test message.
+
+## Permissions
+![Dalal shows the exact change and asks. The answer starts on No](../assets/approval.png)
+
+Before Dalal writes a file or runs a command, it shows the exact change or command and asks:
+
+- **Yes** allows it once.
+- **No** refuses it, and the model carries on without it. The question starts here, so pressing
+  Enter by accident allows nothing.
+- **Always** allows that exact command, or that tool, until you leave or clear the chat. Not offered
+  for files outside the folder.
+
+The mode decides what is asked about. Change it with `/mode`, or for good in `dalal configure`:
+
+| Mode | Behaviour |
+| --- | --- |
+| `smart` (default) | reads and searches freely, asks before writing, running commands or using a web page |
+| `approve` | asks before every tool |
+| `auto` | runs everything, but still asks about files outside the folder |
+| `chat` | no tools |
+
+In `auto`, shell commands can reach anything your account can. Use it only where that is fine.
+
+### Admin mode
+For work where questions are in the way, such as your own MCP server with many tools:
+
+```
+dalal -admin
+```
+
+`/admin` does the same inside a chat, and `/admin off` ends it. Reading in the folder runs without a question.
+The first time the model uses any other tool, you choose:
+
+| Answer | What it allows |
+| --- | --- |
+| Yes | this call |
+| No | nothing |
+| Always | this tool from now on, with any arguments and in any folder, also after a restart |
+| Everything | every tool, until Dalal closes |
+
+- The model is told to do the work instead of asking for permission in words.
+- "Always" holds only in admin mode. `/admin list` shows these tools, and `/admin forget NAME` asks again.
+- For an MCP tool it belongs to that server. If its address or command changes, you are asked again.
+- "Always" for `shell` means every command. A website or the output of a tool can mislead a model, so use admin
+  mode only for targets and computers where any mistake is acceptable.
+- No file can turn it on, and scheduled tasks and `dalal run` do not have it.
+
+Admin mode removes the questions of Dalal. What a model itself declines to do, or a filter of its provider, stays
+as it is. If you do security tests with permission, write what you may test in `/profile`, under your rules, so
+that the model knows it in every chat.
+
+## Saved chats and scripts
+```
+dalal session list              # chats from this folder; --all for every folder
+dalal session resume            # the latest one, or give an id; in a chat: /resume
+dalal session export ID -o chat.md
+dalal run -t "Explain this project"
+dalal run -t - --json < request.txt
+```
+
+Chats are saved as plain text with keys removed, in the file that `dalal info` shows. `run` never
+asks questions: it refuses anything that needs approval unless you pass `--mode auto`.

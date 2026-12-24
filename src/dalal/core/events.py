@@ -72,6 +72,28 @@ class Error(_Event):
     message: str
 
 
+class SecurityAlert(_Event):
+    """The security check found something in a call or in what a tool returned."""
+
+    type: Literal["security_alert"] = "security_alert"
+    finding_id: str
+    call_id: str
+    tool: str
+    place: Literal["call", "result"]
+    confidence: float
+    reason: str
+    evidence: str
+    outcome: Literal["allowed", "denied", "warned"]
+    """What was decided. `warned`: nobody was asked."""
+
+
+class Notice(_Event):
+    """Something the user should know. The turn goes on."""
+
+    type: Literal["notice"] = "notice"
+    message: str
+
+
 class TurnFinished(_Event):
     type: Literal["turn_finished"] = "turn_finished"
     reason: FinishReason
@@ -86,6 +108,8 @@ AgentEvent = Annotated[
     | UsageUpdated
     | Compacted
     | Error
+    | SecurityAlert
+    | Notice
     | TurnFinished,
     Field(discriminator="type"),
 ]

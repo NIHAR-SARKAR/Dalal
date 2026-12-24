@@ -8,11 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from rich.console import Console
+from rich.console import Console, RenderableType
 from rich.text import Text
 
 from dalal.cli.animations import busy
-from dalal.cli.prompts import Choice, Prompts
+from dalal.cli.effects import reveal
+from dalal.cli.prompts import Choice, Prompts, show_heading
 from dalal.cli.render import safe_text
 from dalal.cli.theme import Glyphs, Palette
 from dalal.core.ports import ToolSpec
@@ -49,6 +50,10 @@ class Chat(Protocol):
     def mcp(self) -> Servers: ...
     @property
     def has_history(self) -> bool: ...
+    def remark(self, text: str) -> None:
+        """Tell the model something with the next message."""
+        ...
+
     async def use(self, changes: Mapping[str, Any]) -> None:
         """Change settings. Raises ConfigError, and then changes nothing."""
         ...
@@ -86,11 +91,19 @@ class Setup:
         """The user wants the file even where there is a keyring."""
         return read_config(self.config_path).get("key_storage") == "file"
 
+    def heading(self, title: str) -> None:
+        show_heading(self.console, self.palette, self.glyphs, title, animate=self.animate)
+
     def note(self, text: str, style: str = "muted", glyph: str | None = None) -> None:
         line = Text("  ")
         line.append(f"{glyph or self.glyphs.dot} ", style)
         line.append(safe_text(text, strip_colours=True), style)
-        self.console.print(line)
+        self.show(line, style)
+
+    def show(self, what: RenderableType, style: str = "") -> None:
+        """Print something with the effect of this console. Warnings have their own colour."""
+        tint = {"warning": self.palette.warning, "error": self.palette.error}.get(style)
+        reveal(self.console, what, self.palette, self.glyphs, animate=self.animate, tint=tint)
 
     def busy(self, label: str) -> contextlib.AbstractContextManager[None]:
         return busy(self.console, self.palette, self.glyphs, label, animate=self.animate)

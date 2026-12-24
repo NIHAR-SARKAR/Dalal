@@ -13,6 +13,8 @@ from rich.console import Console, RenderableType
 from rich.text import Text
 
 from dalal.cli.animations import play
+from dalal.cli.effects import reveal
+from dalal.cli.form import fill_in
 from dalal.cli.prompts import Cancelled, Choice, Prompts, confirm, show_heading
 from dalal.cli.render import safe_text
 from dalal.cli.schedule_view import (
@@ -26,12 +28,15 @@ from dalal.cli.schedule_view import (
     tool_label,
 )
 from dalal.cli.theme import Glyphs, Palette
+from dalal.core.inputs import missing_inputs, tool_inputs
 from dalal.core.ports import ToolSpec
+from dalal.research.tool import NAME as RESEARCH
 from dalal.scheduler.permission import ALL
 from dalal.scheduler.runner import Runner
-from dalal.scheduler.store import MAX_NAME, ScheduleError, Task
+from dalal.scheduler.store import MAX_NAME, Call, ScheduleError, Task
 from dalal.scheduler.tool import SchedulerArgs
 from dalal.scheduler.when import Missing, Plan, countdown, describe, moment_text, read_when
+from dalal.tools.workspace import Workspace
 
 OPTIONS = {
     "viewall": "See every task and the next 24 hours",
@@ -49,6 +54,16 @@ _ALIASES = {
     **{"remove": "delete", "results": "log"},
 }
 _READING = ("read_file", "list_dir", "search")
+_WEB = ("web_search", "web_open")
+_WEB_WORDS = re.compile(
+    r"\b(web(site|page)?s?|internet|online|news|browse\w*|google|https?|search for)\b|www\.", re.I
+)
+_RESEARCHES = re.compile(
+    r"\b(research(es|ing)?|investigate|deep[- ]dive|in[- ]depth)\b(?!\.\w)", re.I
+)
+_SENDS_MAIL = re.compile(
+    r"\b(e?-?mail (me|it|us|them|this|that|to|a|the)|send\b.*\be?-?mail|by e?-?mail)\b", re.I
+)
 _FILLERS = {"a", "an", "the", "to", "me", "my", "and", "of", "for", "in", "on", "is", "please"}
 _TOOL_HINTS = {
     "read_file": "read files in the folder",
@@ -57,7 +72,22 @@ _TOOL_HINTS = {
     "write_file": "create and replace files, without asking",
     "edit_file": "change files, without asking",
     "shell": "run any command, without asking",
+    "web_search": "search the web",
+    "web_open": "read pages from a search, a page or the request",
+    "web_look": "see buttons and fields of a page",
+    RESEARCH: "search in rounds, compare websites, write a report",
+    "web_act": "click and type on websites, without asking",
 }
+
+_GROUPS = {
+    **dict.fromkeys((*_READING, "write_file", "edit_file"), "Files"),
+    "shell": "Commands",
+    **dict.fromkeys(("web_search", "web_open", "web_look", "web_act", RESEARCH), "Web"),
+}
+_NEED_A_PAGE = {"web_look", "web_act"}
+"""They work on the page that is open, so they are of no use alone."""
+_AFTER = "summarise it and mail it to me"
+_GIVE = ("Give the result to the model", "summarise it, mail it")
 
 
 @dataclass
@@ -66,14 +96,21 @@ class ToolList:
 
     single: list[ToolSpec] = field(default_factory=list)
     """Built-in and plugin tools."""
-    servers: dict[str, list[str]] = field(default_factory=dict)
-    """MCP servers and the names of their tools, which are unknown while a server is not running."""
+    servers: dict[str, list[ToolSpec]] = field(default_factory=dict)
+    """MCP servers and their tools, which are unknown while a server is not running."""
 
     def knows(self, name: str) -> bool:
         server, _, tool = name.partition("__")
         if tool and server in self.servers:
-            return tool == "*" or not self.servers[server] or name in self.servers[server]
+            return tool == "*" or not self.servers[server] or name in self.names(server)
         return any(spec.name == name for spec in self.single)
+
+    def names(self, server: str) -> list[str]:
+        return [spec.name for spec in self.servers.get(server, [])]
+
+    def find(self, name: str) -> ToolSpec | None:
+        specs = [*self.single, *(spec for tools in self.servers.values() for spec in tools)]
+        return next((spec for spec in specs if spec.name == name), None)
 
 
 class Planner:
@@ -127,7 +164,7 @@ class Planner:
 
     async def menu(self) -> None:
         palette, glyphs = self._look()
-        show_heading(self._console, palette, glyphs, "SCHEDULER")
+        show_heading(self._console, palette, glyphs, "SCHEDULER", animate=self._animate)
         await self._show_board(self._store.list())
         while True:
             tasks = self._store.list()
@@ -173,7 +210,7 @@ class Planner:
         tasks = [t for t in self._store.list() if active is None or t.active is active]
         palette, glyphs = self._look()
         title = "SCHEDULER" if active is None else "ACTIVE" if active else "INACTIVE"
-        show_heading(self._console, palette, glyphs, title)
+        show_heading(self._console, palette, glyphs, title, animate=self._animate)
         await self._show_board(tasks, "" if active is None else "active" if active else "inactive")
 
     async def _show_board(self, tasks: Sequence[Task], kind: str = "") -> None:
@@ -201,10 +238,39 @@ class Planner:
         found = read_when(text, self._clock())
         if found.problem:
             self._say(found.problem, "warning")
-        request = found.rest or await self._ask_request("")
+        request = found.rest
+        calls: tuple[Call, ...] = ()
+        if not request:
+            request, calls = await self._ask_what()
         plan = found.plan or await self._ask_plan(found.phrase, found.missing)
-        tools = await self._ask_tools(await self._suggest(request), request)
-        await self._edit(self._new_task(request, plan, tools), new=True)
+        tools = await self._ask_tools(await self._suggest(request)) if request else []
+        await self._edit(self._new_task(request, plan, tools, calls=calls), new=True)
+
+    async def _ask_what(self) -> tuple[str, tuple[Call, ...]]:
+        kind = await self._prompts.select(
+            "What should it do?",
+            [
+                Choice("words", "Something you describe", "the model works out how", "s"),
+                Choice("tool", "Run a tool", "you choose it and fill in its inputs", "r"),
+            ],
+        )
+        if kind == "words":
+            return await self._ask_request(""), ()
+        calls = [await self._ask_call()]
+        while True:
+            then = await self._prompts.select(
+                "And then?",
+                [
+                    Choice("show", "Show me the result", "without the model, so no tokens", "s"),
+                    Choice("model", "Give the result to the model", "summarise it, mail it", "g"),
+                    Choice("tool", "Run another tool", key="r"),
+                ],
+            )
+            if then == "tool":
+                calls.append(await self._ask_call())
+                continue
+            request = await self._ask_request("", _AFTER) if then == "model" else ""
+            return request, tuple(calls)
 
     async def handle(self, args: SchedulerArgs) -> str:
         """What the model understood. Returns what to tell it."""
@@ -219,7 +285,7 @@ class Planner:
         if args.action == "list":
             now, latest = self._clock(), self._store.latest()
             rows = [
-                f"{t.name}: {describe(t.plan)}, {state_text(t, latest.get(t.id), now)}. {t.request}"
+                f"{t.name}: {describe(t.plan)}, {state_text(t, latest.get(t.id), now)}. {t.summary}"
                 for t in self._store.list()
             ]
             return "\n".join(rows) or "Nothing is scheduled."
@@ -249,7 +315,10 @@ class Planner:
         if not request:
             request = await self._ask_request("")
         plan = (found and found.plan) or await self._plan_from(args.when)
-        tools = await self._known(args.tools) if args.tools else await self._suggest(request)
+        suggested = await self._suggest(request)
+        tools = await self._known(args.tools) or suggested
+        if RESEARCH in suggested and RESEARCH not in tools:
+            tools = [*tools, RESEARCH]
         task = self._new_task(request, plan, tools, args.task)
         return await self._edit(task, new=True, stray=True)
 
@@ -265,17 +334,26 @@ class Planner:
             now = self._clock()
             palette, glyphs = self._look()
             self._console.print()
-            self._console.print(card(palette, glyphs, task, now, problems=await self._doubts(task)))
+            self._show(card(palette, glyphs, task, now, problems=await self._doubts(task)))
+            choices = [
+                Choice("save", "Yes, save it", key="y"),
+                Choice("time", "Change when", describe(task.plan), "w"),
+            ]
+            if task.calls:
+                choices.append(Choice("calls", "Change its tool runs", "tools and inputs", "i"))
+            what = ("Change what it does", "") if task.request else _GIVE
+            choices.append(Choice("request", *what, key="d"))
+            if not task.calls:
+                choices.append(Choice("calls", "Run a tool first", "with inputs you fill in", "i"))
+            if task.request:
+                choices.append(Choice("tools", "Change its tools", "what the model may use", "t"))
+            choices += [
+                Choice("name", "Change its name", task.name, "n"),
+                Choice("cancel", "Cancel", "nothing is saved", "c"),
+            ]
             answer = await self._prompts.select(
                 "Schedule it?" if new else "Save the changes?",
-                [
-                    Choice("save", "Yes, save it", key="y"),
-                    Choice("time", "Change when", describe(task.plan), "w"),
-                    Choice("request", "Change what it does", key="d"),
-                    Choice("tools", "Change its tools", key="t"),
-                    Choice("name", "Change its name", task.name, "n"),
-                    Choice("cancel", "Cancel", "nothing is saved", "c"),
-                ],
+                choices,
                 default="cancel" if stray else "save",
             )
             try:
@@ -294,9 +372,15 @@ class Planner:
         if what == "time":
             return {"plan": await self._ask_plan("", "when")}
         if what == "request":
-            return {"request": await self._ask_request(task.request)}
+            if task.request:
+                return {"request": await self._ask_request(task.request)}
+            request = await self._ask_request("", _AFTER)
+            tools = await self._ask_tools(await self._suggest(request))
+            return {"request": request, "tools": tuple(tools)}
+        if what == "calls":
+            return {"calls": await self._change_calls(task)}
         if what == "tools":
-            return {"tools": tuple(await self._ask_tools(task.tools, task.request))}
+            return {"tools": tuple(await self._ask_tools(task.tools))}
         return {
             "name": await self._prompts.text(
                 "Name",
@@ -304,6 +388,25 @@ class Planner:
                 check=lambda answer: self._store.name_problem(answer, task.id),
             )
         }
+
+    async def _change_calls(self, task: Task) -> tuple[Call, ...]:
+        calls = list(task.calls)
+        if not calls:
+            return (await self._ask_call(),)
+        choices = [Choice(n, call.tool, str(call)) for n, call in enumerate(calls)]
+        number = await self._prompts.select(
+            "Which one?", [*choices, Choice(-1, "Add another", "it runs after these")]
+        )
+        if number < 0:
+            return (*calls, await self._ask_call())
+        options = [Choice("inputs", "Change its inputs", key="i")]
+        if len(calls) > 1 or task.request:
+            options.append(Choice("remove", "Remove it", key="r"))
+        if len(options) > 1 and await self._prompts.select(calls[number].tool, options) == "remove":
+            del calls[number]
+        else:
+            calls[number] = await self._ask_inputs(calls[number])
+        return tuple(calls)
 
     async def _save(self, task: Task, *, new: bool) -> str:
         now = self._clock()
@@ -357,7 +460,7 @@ class Planner:
             if run.status == "missed":
                 self._say("Missed: no Dalal was open.", "warning")
             else:
-                self._console.print(result_panel(palette, glyphs, task, run))
+                self._show(result_panel(palette, glyphs, task, run))
 
     async def offer_missed(self) -> None:
         """At the start: tasks whose time passed while nothing was there to run them."""
@@ -382,10 +485,10 @@ class Planner:
 
     # --- questions ---
 
-    async def _ask_request(self, current: str) -> str:
+    async def _ask_request(self, current: str, example: str = "") -> str:
         return await self._prompts.text(
-            "What should it do?",
-            help="Write it as you would in a chat: summarise my unread mail",
+            "What should the model do with it?" if example else "What should it do?",
+            help=f"Write it as you would in a chat: {example or 'summarise my unread mail'}",
             default=current,
             check=lambda answer: None if answer else "Say what to do.",
         )
@@ -476,48 +579,88 @@ class Planner:
             raise ScheduleError(problem)  # its time passed while it was being typed
         return plan
 
-    async def _ask_tools(self, chosen: Sequence[str], request: str) -> list[str]:
+    async def _ask_call(self) -> Call:
+        """One tool, and what it gets. First where the tool is from, because there can be many."""
         known = await self._tools()
-        choices = [
-            Choice(s.name, s.name, _TOOL_HINTS.get(s.name) or " ".join(s.description.split())[:60])
-            for s in known.single
-        ]
-        for server, names in known.servers.items():
-            count = f"{len(names)} tools" if names else "MCP server"
-            choices.append(Choice(f"{server}{ALL}", f"{server}: all tools", count))
-            if names:
-                choices.append(Choice(f"{server}?", f"{server}: only some", "choose them next"))
-        partly = {
-            f"{name.partition('__')[0]}?" for name in chosen if "__" in name and ALL not in name
+        places = {
+            "": [s for s in known.single if s.name not in _NEED_A_PAGE],
+            **{server: specs for server, specs in known.servers.items() if specs},
         }
-        picked = await self._prompts.select_many(
-            "Which tools may it use?",
-            choices,
-            help="They run without asking you. All others are refused. Space marks a tool.",
-            chosen=[*chosen, *partly],
+        for server, specs in known.servers.items():
+            if not specs:
+                self._say(f"{server} is not running, so its tools are not known.", "warning")
+        server = await self._prompts.select(
+            "A tool of",
+            [
+                Choice(name, name or "Dalal", f"{len(specs)} tool{'' if len(specs) == 1 else 's'}")
+                for name, specs in places.items()
+            ],
         )
-        tools = [p for p in picked if not p.endswith("?")]
-        for server in (p[:-1] for p in picked if p.endswith("?")):
-            if f"{server}{ALL}" in tools:
-                continue
-            names = known.servers[server]
-            tools += await self._prompts.select_many(
-                f"Which tools of {server}?",
-                [Choice(name, name.partition("__")[2]) for name in names],
-                chosen=[name for name in names if name in chosen],
+        spec = await self._prompts.select(
+            "Which tool?",
+            [Choice(s, s.name.removeprefix(f"{server}__"), _hint(s)) for s in places[server]],
+            search=True,
+        )
+        return await self._ask_inputs(Call(tool=spec.name))
+
+    async def _ask_inputs(self, call: Call) -> Call:
+        """Whatever the tool says that it needs."""
+        spec = (await self._tools()).find(call.tool)
+        if spec is None:
+            raise ScheduleError(f"{call.tool} is not available now, so its inputs are not known.")
+        if not tool_inputs(spec.input_schema):
+            self._say(f"{call.tool} needs no inputs.")
+        inputs = await fill_in(self._prompts, spec.input_schema, call.inputs)
+        return Call(tool=call.tool, inputs=inputs)
+
+    async def _ask_tools(self, chosen: Sequence[str]) -> list[str]:
+        known = await self._tools()
+
+        def rows(specs: Sequence[ToolSpec], prefix: str = "") -> tuple[Choice[str], ...]:
+            return tuple(Choice(s.name, s.name.removeprefix(prefix), _hint(s)) for s in specs)
+
+        groups: dict[str, list[ToolSpec]] = {}
+        for spec in known.single:
+            groups.setdefault(_GROUPS.get(spec.name, "Plugins"), []).append(spec)
+        choices: list[Choice[str]] = []
+        for title, specs in groups.items():
+            if len(specs) == 1:
+                choices += rows(specs)
+            else:
+                count = f"{len(specs)} tools"
+                choices.append(Choice(title, title, count, inside=rows(specs), whole=False))
+        for server, specs in known.servers.items():
+            count = f"{len(specs)} tools" if specs else "all its tools, it is not running now"
+            choices.append(
+                Choice(f"{server}{ALL}", server, count, inside=rows(specs, f"{server}__"))
             )
-        return tools
+        return await self._prompts.select_many(
+            "Which tools may the model use?",
+            choices,
+            help="They run without asking you. All others are refused.",
+            chosen=chosen,
+        )
 
     # --- helpers ---
 
-    def _new_task(self, request: str, plan: Plan, tools: Sequence[str], name: str = "") -> Task:
-        name = self._free_name(name or request)
+    def _new_task(
+        self,
+        request: str,
+        plan: Plan,
+        tools: Sequence[str],
+        name: str = "",
+        calls: Sequence[Call] = (),
+    ) -> Task:
+        first = [calls[0].tool.partition("__")[2] or calls[0].tool] if calls else []
+        first += [v for v in calls[0].inputs.values() if isinstance(v, str)] if calls else []
+        name = self._free_name(name or " ".join(first).replace("_", " ") or request)
         now = self._clock()
         return Task(
             name=name,
             request=request,
             plan=plan,
             tools=tuple(tools),
+            calls=tuple(calls),
             folder=str(self._folder),
             created=now,
         )
@@ -533,12 +676,21 @@ class Planner:
         return name
 
     async def _suggest(self, request: str) -> list[str]:
-        """Reading, and the MCP servers that the request names."""
+        """Reading, the web if it is about that, and the MCP servers that the request names."""
         known = await self._tools()
         words = {w.lower() for w in re.findall(r"[\w-]+", request)}
         return [
             *(name for name in _READING if known.knows(name)),
+            *(name for name in _WEB if known.knows(name) and _WEB_WORDS.search(request)),
+            *([RESEARCH] if known.knows(RESEARCH) and _RESEARCHES.search(request) else []),
             *(f"{server}{ALL}" for server in known.servers if server.lower() in words),
+            *(
+                tool
+                for server in known.servers
+                if server.lower() not in words and _SENDS_MAIL.search(request)
+                for tool in known.names(server)
+                if _is_mail(tool)
+            ),
         ]
 
     async def _known(self, tools: Sequence[str]) -> list[str]:
@@ -549,10 +701,35 @@ class Planner:
 
     async def _doubts(self, task: Task) -> list[str]:
         known = await self._tools()
-        gone = [tool_label(t) for t in task.tools if not known.knows(t)]
+        used = [*task.tools, *(call.tool for call in task.calls)]
+        gone = [tool_label(t) for t in used if not known.knows(t)]
         doubts = [f"Not available here now: {', '.join(gone)}"] if gone else []
         if task.folder != str(self._folder):
             doubts.append("It works in another folder than this one.")
+        if RESEARCH in used:
+            doubts.append(
+                "Each run does a whole research: some minutes, and about 20,000 tokens or more for "
+                "each round."
+            )
+        for call in task.calls:
+            if (spec := known.find(call.tool)) is None:
+                continue
+            if missing := missing_inputs(spec.input_schema, call.inputs):
+                doubts.append(f"{call.tool} also needs: {', '.join(missing)}.")
+            path = call.inputs.get("path")
+            folder = Path(task.folder)
+            own = spec in known.single and isinstance(path, str)
+            if own and Workspace(folder).outside((folder / str(path)).resolve()):
+                doubts.append(f"{path} is outside the folder, so this will be refused.")
+        if _SENDS_MAIL.search(task.request):
+            servers = [t.removesuffix(ALL) for t in task.tools if t.endswith(ALL)]
+            tools = [*used, *(tool for s in servers for tool in known.names(s))]
+            unseen = any(not known.servers.get(s, [None]) for s in servers)
+            if not unseen and not any(map(_is_mail, tools)):
+                doubts.append(
+                    "It should send a mail, but has no tool for that. It needs an MCP server that "
+                    "can send mail, see /mcp."
+                )
         return doubts
 
     async def _pick(self, option: str) -> Task:
@@ -569,13 +746,28 @@ class Planner:
     def _say(self, text: str, style: str = "muted") -> None:
         _, glyphs = self._look()
         mark = glyphs.tick if style == "primary" else glyphs.dot
-        self._console.print(Text(f"  {mark} {safe_text(text)}", style))
+        self._show(Text(f"  {mark} {safe_text(text)}", style), style)
+
+    def _show(self, what: RenderableType, style: str = "") -> None:
+        palette, glyphs = self._look()
+        tint = {"warning": palette.warning, "error": palette.error}.get(style)
+        reveal(self._console, what, palette, glyphs, animate=self._animate, tint=tint)
 
     async def _play(self, frame: Callable[[float], RenderableType], seconds: float) -> None:
         if self._animate:
             await play(self._console, frame, seconds)
         else:
             self._console.print(frame(1.0))
+
+
+def _hint(spec: ToolSpec) -> str:
+    return _TOOL_HINTS.get(spec.name) or " ".join(spec.description.split())[:80]
+
+
+def _is_mail(tool: str) -> bool:
+    """Whether a tool sends mail, by its name: `send_mail`, `gmail_send_message`."""
+    name = tool.lower()
+    return "send" in name and "mail" in name
 
 
 def _weekdays() -> list[Choice[str]]:

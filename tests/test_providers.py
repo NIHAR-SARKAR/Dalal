@@ -24,13 +24,14 @@ from dalal.core.ports import (
     Provider,
     ProviderCompleted,
     ProviderError,
+    ProviderRefused,
     ProviderTextDelta,
     Risk,
     StopReason,
     ToolSpec,
 )
 from dalal.providers.anthropic import AnthropicProvider, to_anthropic
-from dalal.providers.openai_compat import OpenAICompatProvider, to_openai
+from dalal.providers.openai_compat import OpenAICompatProvider, api_error, to_openai
 
 TOOL = ToolSpec("read", "Reads", {"type": "object", "properties": {}}, Risk.READ)
 THINKING = {"type": "thinking", "thinking": "", "signature": "sig=="}
@@ -313,6 +314,14 @@ async def test_compat_text_and_parallel_tools() -> None:
     assert done.usage == Usage(input_tokens=20, output_tokens=5, cache_read_tokens=30)
 
 
+async def test_compat_text_in_parts() -> None:
+    """Mistral's models do this when they name a source."""
+    parts = [{"type": "text", "text": "It is 5"}, {"type": "reference", "reference_ids": [0]}]
+    body = chunks({"content": "So: "}, {"content": parts}, {"content": "."}, finish="stop")
+    text, done = await collect(compat(Server(body)))
+    assert text == "So: It is 5." and done.message.text == text
+
+
 async def test_compat_server_quirks() -> None:
     # Same index for every call, a repeated id, no ids at all, and "stop" as the reason.
     body = chunks(
@@ -400,3 +409,25 @@ async def test_connection_failure_is_reported(make: Callable[[Server], Provider]
 
     with pytest.raises(ProviderError, match="Could not connect"):
         await collect(make(Broken()))
+
+
+def test_a_message_after_results_without_an_answer() -> None:
+    """After an error the chat has to go on, and Mistral insists on this order."""
+    asks = ToolCallBlock(id="1", name="t", args={})
+    messages = [
+        Message.user("go"),
+        Message(role="assistant", blocks=(asks,)),
+        Message(role="user", blocks=(ToolResultBlock(call_id="1", content="x"),)),
+        Message.user("again"),
+    ]
+    roles = [m["role"] for m in to_openai("s", messages)]
+    assert roles == ["system", "user", "assistant", "tool", "assistant", "user"]
+    assert [m["role"] for m in to_openai("s", messages[:3])][-1] == "tool"
+
+
+def test_a_filter_of_the_service_is_told_apart() -> None:
+    request = httpx2.Request("POST", "https://example.com")
+    blocked = openai.APIError("Error code: 400", request, body='{"finish_reason":"content_filter"}')
+    assert isinstance(api_error(blocked), ProviderRefused)
+    other = openai.APIError("Error code: 400", request, body=None)
+    assert not isinstance(api_error(other), ProviderRefused)

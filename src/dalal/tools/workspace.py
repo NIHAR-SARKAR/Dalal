@@ -30,7 +30,7 @@ class Workspace:
         except (OSError, RuntimeError) as exc:
             raise ToolInputError(f"cannot resolve {raw!r}: {exc}") from exc
         if is_key_file(found):
-            raise ToolInputError("this file holds API keys, so Dalal does not open it")
+            raise ToolInputError("this file holds keys or sign-ins, so Dalal does not open it")
         return found
 
     def is_inside(self, path: Path) -> bool:

@@ -43,7 +43,7 @@ class SkillTools:
     async def call(
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
-        return ToolResult(skill_text(self._find(args)))
+        return ToolResult(skill_text(self._find(args)), is_trusted=True)
 
     def _find(self, args: dict[str, Any]) -> Skill:
         skill = self._skills.get(name) if isinstance(name := args.get("name"), str) else None

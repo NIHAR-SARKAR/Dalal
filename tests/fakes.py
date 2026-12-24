@@ -101,6 +101,7 @@ class FakeTools:
     allowed: list[frozenset[Path]] = field(default_factory=list)
     outside: frozenset[Path] = frozenset()
     output: str = "ok"
+    news: frozenset[str] = frozenset()
     hanging: asyncio.Event = field(default_factory=asyncio.Event)
     cleaned_up: bool = False
 
@@ -131,7 +132,7 @@ class FakeTools:
                 await asyncio.Event().wait()
             finally:
                 self.cleaned_up = True
-        return ToolResult(self.output)
+        return ToolResult(self.output, is_news=name in self.news)
 
 
 @dataclass
@@ -209,7 +210,13 @@ class ScriptedPrompts:
     ) -> list[Any]:
         self.offered.append([c.label for c in choices])
         wanted = self._next(title)
-        return [c.value for c in choices if c.label in wanted or c.value in wanted]
+        picked: list[Choice[Any]] = []
+        for choice in choices:
+            if choice.label in wanted or choice.value in wanted:
+                picked += [choice] if choice.whole or not choice.inside else choice.inside
+            else:
+                picked += [c for c in choice.inside if c.label in wanted or c.value in wanted]
+        return [c.value for c in picked]
 
     async def text(
         self,

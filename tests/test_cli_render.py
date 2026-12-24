@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import time
 
 import pytest
 from rich.cells import cell_len
 from rich.console import Console
+from rich.panel import Panel
 from rich.text import Text
 
-from dalal.cli.animations import flip, meter, working_line
+from dalal import __version__
+from dalal.cli.animations import flip, light, meter, scrambled, working_line
+from dalal.cli.effects import Painted, beam, decipher, power_off, reveal
 from dalal.cli.home import SECONDS, home, show_home
 from dalal.cli.render import (
     TurnRenderer,
@@ -81,6 +85,67 @@ def test_home_fits_and_keeps_its_height(width: int, glyphs: Glyphs) -> None:
         assert all(cell_len(line) <= width for line in lines)
         heights.add(output(console).count("\n"))
     assert len(heights) == 1  # nothing jumps while it plays
+    assert f"v{__version__}" in output(console)
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+
+
+SECRET = Panel(Text("rm -rf build 资料\nsecond line"), title="Run a command")
+
+
+@pytest.mark.parametrize("glyphs", [UNICODE, ASCII])
+def test_decipher_keeps_the_size_and_ends_with_the_text(glyphs: Glyphs) -> None:
+    def drawn(done: float) -> list[str]:
+        console = make_console(width=50)
+        console.print(Painted(SECRET, decipher(done, DARK, ascii_only=glyphs.ascii_only)))
+        return output(console).split("\n")
+
+    whole = make_console(width=50)
+    whole.print(SECRET)
+    assert drawn(1.0) == output(whole).split("\n")
+    assert "Run a command" not in "".join(drawn(0.0))
+    assert "rm -rf build" not in "".join(drawn(0.3))
+    for step in range(11):
+        assert [cell_len(line) for line in drawn(step / 10)] == [50] * 4 + [0]
+
+
+def test_reveal_leaves_exactly_what_print_would() -> None:
+    long = Text("\n".join(f"step {i}" for i in range(40)))
+    console, simple = make_console(terminal=True, height=12), make_console()
+    reveal(console, long, DARK, UNICODE, animate=True, seconds=0.05)
+    text = plain(output(console))
+    assert [text.count(f"step {i}\n") for i in range(30)] == [1] * 30
+    assert text.rstrip().endswith("step 39")
+    reveal(simple, SECRET, DARK, UNICODE, animate=False)
+    assert "\x1b" not in output(simple) and "rm -rf build" in output(simple)
+
+
+def test_scrambled_text_keeps_its_width() -> None:
+    text = "Allow this? 资料"
+    assert scrambled(text, 1) == text == scrambled(text, math.inf)
+    assert not scrambled(text, 0).strip("ABCDEFGHJKLMNPRSTUVXYZ0123456789#%&$ ")
+    assert {cell_len(scrambled(text, step / 10)) for step in range(11)} == {cell_len(text)}
+
+
+def test_light_stays_inside_the_word() -> None:
+    assert light(5, math.inf, every=2) == (0, 0)
+    for step in range(40):
+        first, last = light(5, step / 10, every=2)
+        assert 0 <= first <= last <= 5
+
+
+def test_power_off_closes_and_leaves_nothing() -> None:
+    sizes = []
+    for step in range(11):
+        console = make_console()
+        console.print(beam(step / 10, DARK, ASCII, 40))
+        sizes.append(len(output(console).strip()))
+    assert sizes == sorted(sizes, reverse=True) and sizes[-1] == 1
+    console = make_console()
+    power_off(console, DARK, ASCII, animate=False)
+    assert output(console) == ""
 
 
 def test_flip_settles_on_the_text() -> None:
@@ -187,6 +252,26 @@ def test_live_output_ends_with_the_full_text() -> None:
     text = run_turn(make_console(terminal=True, height=10), ev.TextDelta(text=long), animate=True)
     plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
     assert all(f"word{i}" in plain for i in range(100))
+
+
+def test_moving_tool_lines_are_printed_once_and_in_order() -> None:
+    def call(number: int) -> list[ev.AgentEvent]:
+        key = str(number)
+        return [
+            ev.ToolRequested(call_id=key, name="read_file", args={"path": f"f{number}.py"}),
+            ev.ToolStarted(call_id=key, name="read_file"),
+            ev.ToolFinished(
+                call_id=key, name="read_file", content="", is_error=False, duration=1.0
+            ),
+        ]
+
+    console = make_console(terminal=True)
+    done = ev.TurnFinished(reason=ev.FinishReason.COMPLETED)
+    text = plain(
+        run_turn(console, *call(1), *call(2), ev.TextDelta(text="End"), done, animate=True)
+    )
+    first, second, end = (text.rindex(part) for part in ("f1.py  1.0s", "f2.py  1.0s", "End"))
+    assert first < second < end
 
 
 def test_approval_panel_shows_the_exact_command() -> None:

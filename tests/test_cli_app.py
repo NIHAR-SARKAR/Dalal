@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from dalal.browser.tools import NAMES as WEB
 from dalal.cli import app as app_module
 from dalal.cli import startup
 from dalal.core.context import Session
@@ -20,6 +21,7 @@ from dalal.core.messages import Message
 from dalal.core.ports import ToolSource
 from dalal.mcp.lookup import CALL, LOOK_UP
 from dalal.plugins.loader import Plugins, PluginStatus
+from dalal.research.tool import NAME as RESEARCH
 from dalal.scheduler.tool import NAME as SCHEDULER
 from dalal.skills.loader import Skill
 from dalal.skills.tool import SkillTools
@@ -28,6 +30,7 @@ from dalal.storage.config import StdioServer
 from dalal.storage.project import read_project
 from dalal.storage.sessions import SessionInfo
 from dalal.tools import TOOL_NAMES, builtin_tools
+from dalal.tools.memory import NAME as REMEMBER
 from tests.fakes import ScriptedPrompts, Step, call, reply
 from tests.test_cli_render import make_console
 from tests.test_cli_repl import ReplProvider
@@ -267,7 +270,7 @@ async def test_a_missing_key_is_asked_for_only_when_somebody_can_answer(
 async def test_reserved_names_match_the_real_ones(home: Path) -> None:
     sources: list[ToolSource] = [builtin_tools(home), SkillTools([Skill("s", "d", "b", home)])]
     assert {t.name for s in sources for t in await s.list_tools()} | {
-        *(LOOK_UP, CALL, SCHEDULER)
+        *(LOOK_UP, CALL, SCHEDULER, REMEMBER, RESEARCH, *WEB)
     } == TOOL_NAMES
 
 

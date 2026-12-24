@@ -1,4 +1,4 @@
-"""Changing settings inside a chat: /configure, /profile, /mcp, /mode and /cls."""
+"""Changing settings inside a chat: /configure, /model, /mcp, /mode and /cls."""
 
 from __future__ import annotations
 
@@ -80,11 +80,11 @@ async def test_switching_to_a_saved_model_keeps_the_conversation(tmp_path: Path)
     rig.repl.session.messages[-1] = Message(
         role="assistant", blocks=(secret, TextBlock(text="one"))
     )
-    assert "No API key" in await rig.send("/profile broken")
+    assert "No API key" in await rig.send("/model broken")
     assert rig.repl.settings.model == "model-a" and rig.repl.provider is rig.providers[0]
-    assert "No saved model called nope" in await rig.send("/profile nope")
+    assert "use /model home" in await rig.send("/profile home")
 
-    assert "for this chat" in await rig.send("/profile home")
+    assert "for this chat" in await rig.send("/model home")
     assert set(saved_file(rig)) == {"profiles"}
     assert service_name(rig.repl.settings) == "localhost:1" and rig.providers[0].closed >= 100
     await rig.send("again")
@@ -93,7 +93,7 @@ async def test_switching_to_a_saved_model_keeps_the_conversation(tmp_path: Path)
     assert not any(isinstance(b, OpaqueBlock) for m in sent for b in m.blocks)
     assert "home" in await rig.send("/status")
 
-    await rig.send("/profile")
+    await rig.send("/model")
     assert {k: v for k, v in saved(rig).items() if k != "profiles"} == LOCAL
 
 

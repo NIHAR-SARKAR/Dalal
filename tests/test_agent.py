@@ -249,3 +249,19 @@ async def test_cancel_when_idle_does_nothing() -> None:
     rig.agent.cancel()
     await rig.run()
     assert rig.reason() is ev.FinishReason.COMPLETED
+
+
+async def test_nothing_is_changed_before_the_model_read_the_news() -> None:
+    """Calls written next to a search hold a guess where its answer should be."""
+    rig = Rig(
+        reply("", call("write", "0"), call("read", "1"), call("read", "2"), call("execute", "3")),
+        reply("", call("execute", "4")),
+        reply("done"),
+        mode=Mode.AUTO,
+    )
+    rig.tools.news = frozenset({"read"})
+    await rig.run()
+    assert [name for name, _ in rig.tools.calls] == ["write", "read", "read", "execute"]
+    refused = rig.results()[3]
+    assert refused.is_error and "before you had the result of read" in refused.content
+    assert not rig.results()[4].is_error

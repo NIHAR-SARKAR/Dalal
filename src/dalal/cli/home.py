@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Literal
 
 from rich.console import Console, Group, RenderableType
 from rich.style import Style
 from rich.text import Text
 
-from dalal.cli.animations import flip, gradient, mix, play
+from dalal import __version__
+from dalal.cli.animations import gradient, mix, play
+from dalal.cli.effects import RAIN_WIDTH, Painted, rain
 from dalal.cli.theme import Glyphs, Palette
 
-SECONDS = 0.9
+SECONDS = 1.3
 _BLINK = (0.80, 0.90)
 """When the robot blinks, as a share of the time."""
 
@@ -40,6 +43,12 @@ _ROBOT_ASCII = (
     r" |  o  o  | ",
     r" '-u----u-' ",
 )
+
+
+ROBOT_WIDTH = len(_ROBOT[0])
+Eyes = Literal["open", "shut", "happy"]
+_EYES: dict[Eyes, str] = {"open": "█", "shut": "▄", "happy": "^"}
+_EYES_ASCII: dict[Eyes, str] = {"open": "o", "shut": "-", "happy": "^"}
 
 
 async def show_home(
@@ -73,6 +82,12 @@ def home(
 ) -> RenderableType:
     ascii_only = glyphs.ascii_only
     lines = _banner(palette, width, ascii_only=ascii_only, done=done)
+    version = Text(f"  v{__version__}", palette.muted)
+    if lines[-1].cell_len + version.cell_len <= width:
+        lines[-1].append_text(version)
+    else:
+        lines.append(version)
+    logo_rows = len(lines)
     lines.append(Text())
     for number, (name, value) in enumerate(facts):
         line = Text("  ", no_wrap=True, overflow="ellipsis")
@@ -80,34 +95,39 @@ def home(
         line.append(f"{name:<9}", "primary" if number == 0 else "muted")
         line.append(value, "bold" if number == 0 else "")
         lines.append(line)
-    # Later rows start later, so that the screen fills from the top.
-    delay = 0.35 / max(1, len(lines))
-    return Group(
-        *(
-            flip(line, (done - row * delay) / 0.6, palette, row=row, ascii_only=ascii_only)
-            for row, line in enumerate(lines)
-        )
-    )
+    if done >= 1:
+        return Group(*lines)
+    make = rain(done, palette, shiny_rows=logo_rows, ascii_only=ascii_only)
+    return Painted(Group(*lines), make, fill=min(RAIN_WIDTH, width))
+
+
+def robot(palette: Palette, *, ascii_only: bool, eyes: Eyes = "open") -> list[Text]:
+    """Four lines of the same width."""
+    look = (_EYES_ASCII if ascii_only else _EYES)[eyes]
+    lines = []
+    for number, row in enumerate(_ROBOT_ASCII if ascii_only else _ROBOT):
+        line = Text(no_wrap=True)
+        for char in row:
+            if char == "o":
+                line.append(look, Style(color=palette.warning, bold=True))
+            else:
+                line.append(char, mix(palette, 0.9 - number * 0.22))
+        lines.append(line)
+    return lines
 
 
 def _banner(palette: Palette, width: int, *, ascii_only: bool, done: float) -> list[Text]:
     word = _WORDMARK_ASCII if ascii_only else _WORDMARK
-    robot = _ROBOT_ASCII if ascii_only else _ROBOT
     if width < len(word[0]) + 4:
         return [Text("  ") + gradient("DALAL", palette, bold=True)]
-    with_robot = width >= len(word[0]) + len(robot[0]) + 7
-    shut = _BLINK[0] <= done < _BLINK[1]
+    with_robot = width >= len(word[0]) + ROBOT_WIDTH + 7
+    eyes: Eyes = "shut" if _BLINK[0] <= done < _BLINK[1] else "open"
+    body = robot(palette, ascii_only=ascii_only, eyes=eyes)
     lines = []
     for number, letters in enumerate(word):
         line = Text("  ", no_wrap=True)
         if with_robot:
-            for char in robot[number]:
-                if char == "o":
-                    eye = ("-" if shut else "o") if ascii_only else ("▄" if shut else "█")
-                    line.append(eye, Style(color=palette.warning, bold=True))
-                else:
-                    line.append(char, mix(palette, 0.9 - number * 0.22))
-            line.append("   ")
+            line.append_text(body[number]).append("   ")
         line.append_text(gradient(letters, palette, bold=True))
         lines.append(line)
     return lines

@@ -16,6 +16,8 @@ class Palette:
     warning: str
     error: str
     gradient: tuple[str, str]
+    shine: str
+    """Where light passes over something."""
     code_theme: str
 
     def rich(self) -> RichTheme:
@@ -62,7 +64,13 @@ class Palette:
 
 
 DARK = Palette(
-    "#229977", "#7A8A85", "#D9A441", "#E0605A", gradient=("#146B52", "#5FE0B5"), code_theme="native"
+    "#229977",
+    "#7A8A85",
+    "#D9A441",
+    "#E0605A",
+    gradient=("#146B52", "#5FE0B5"),
+    shine="#E8FFF6",
+    code_theme="native",
 )
 LIGHT = Palette(
     "#1A7A5F",
@@ -70,6 +78,7 @@ LIGHT = Palette(
     "#8A6100",
     "#B3261E",
     gradient=("#0F4F3D", "#2AA583"),
+    shine="#04261C",
     code_theme="friendly",
 )
 
@@ -99,6 +108,9 @@ class Glyphs:
     empty: str
     up: str
     down: str
+    right: str
+    closed: str
+    opened: str
     ascii_only: bool = False
 
 
@@ -116,6 +128,9 @@ UNICODE = Glyphs(
     empty="─",
     up="↑",
     down="↓",
+    right="→",
+    closed="▸",
+    opened="▾",
 )
 ASCII = Glyphs(
     tick="+",
@@ -131,6 +146,9 @@ ASCII = Glyphs(
     empty="-",
     up="^",
     down="v",
+    right=">",
+    closed="+",
+    opened="-",
 )
 
 

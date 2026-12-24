@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 
 from rich.console import Console
 
-from dalal.cli.render import describe_call, safe_text
+from dalal.cli.render import alert_text, describe_call, safe_text
 from dalal.cli.startup import Runtime, warn
 from dalal.core import events as ev
 from dalal.core.agent import Agent
@@ -48,6 +48,7 @@ async def run_once(
         max_turns=runtime.settings.max_turns,
         context_window=runtime.settings.context_window,
         redact=runtime.redact,
+        guard=runtime.guard,
     )
     session = session or Session()
     session.use_server(server_account(runtime.settings))
@@ -59,6 +60,8 @@ async def run_once(
             async for event in events:
                 if isinstance(event, ev.TurnFinished):
                     reason = event.reason
+                if isinstance(event, ev.SecurityAlert):
+                    runtime.security_log.add(event)
                 for problem in await runtime.plugins.publish(event):
                     warn(console, problem)
                 if as_json:
@@ -82,6 +85,10 @@ async def run_once(
                         )
                         if event.is_error:
                             warn(console, event.content.strip()[-500:])
+                    case ev.SecurityAlert():
+                        warn(console, f"{event.outcome}: {alert_text(event)}")
+                    case ev.Notice():
+                        warn(console, event.message)
                     case ev.Error():
                         console.print(safe_text(event.message), style="error", markup=False)
         if open_line:

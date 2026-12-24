@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -121,9 +122,30 @@ async def test_choosing_a_file_while_typing(project: Path) -> None:
     rig = Rig(reply("one"), reply("two"), folder=project)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         chat = asyncio.create_task(rig.repl.run())
-        for keys in ("explain @appl", "\r", "now\r", "and @src/app.py", "\r"):
+
+        def offered() -> bool:
+            state = rig.repl._prompt and rig.repl._prompt.default_buffer.complete_state
+            return bool(state and state.completions)
+
+        def typed() -> str:
+            return rig.repl._prompt.default_buffer.text if rig.repl._prompt else ""
+
+        def asked(count: int) -> bool:
+            return len(rig.providers[0].requests) == count and not typed()
+
+        steps: list[tuple[str, Callable[[], bool]]] = [
+            ("explain @appl", offered),
+            ("\r", lambda: typed().endswith("apply.py ")),
+            ("now\r", lambda: asked(1)),
+            ("and @src/app.py", offered),
+            ("\r", lambda: asked(2)),
+        ]
+        for keys, happened in steps:
             pipe.send_text(keys)
-            await asyncio.sleep(0.4)
+            async with asyncio.timeout(10):
+                while not happened():
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)  # for the prompt to come back
         pipe.send_text("/exit\r")
         await asyncio.wait_for(chat, 5)
     first, second = (m[-1].text for m in rig.providers[0].requests)

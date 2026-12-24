@@ -14,10 +14,11 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from dalal.core.inputs import show_value
 from dalal.scheduler.when import Once, Plan, next_after
 
 TIME_LIMIT = 1800.0
@@ -37,17 +38,36 @@ class ScheduleError(Exception):
     """A problem with a task that is fit to show the user."""
 
 
+class Call(BaseModel):
+    """A tool with the inputs that the user gave it."""
+
+    tool: str
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+    def __str__(self) -> str:
+        inputs = ", ".join(f"{name}: {show_value(value)}" for name, value in self.inputs.items())
+        return f"{self.tool} {inputs}".strip()
+
+
 class Task(BaseModel):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
     name: str
     request: str
+    """What the model is to do. Empty if only `calls` run."""
     plan: Plan
+    calls: tuple[Call, ...] = ()
+    """Run first, exactly like this. The model then gets their results with the request."""
     tools: tuple[str, ...] = ()
     """Tools it may use without asking. `server__*` stands for all tools of an MCP server."""
     folder: str
     active: bool = True
     created: float
     next_run: float | None = None
+
+    @property
+    def summary(self) -> str:
+        """What it does, in one line."""
+        return ", then ".join([*map(str, self.calls), *filter(None, [self.request])])
 
     def finished(self, now: float) -> bool:
         """It was to run once, and that time has passed."""
@@ -108,6 +128,7 @@ class TaskStore:
         task = task.model_copy(
             update={
                 "request": self._redact(task.request),
+                "calls": tuple(self._without_keys(call) for call in task.calls),
                 "next_run": following,
                 "active": following is not None,
             }
@@ -120,6 +141,16 @@ class TaskStore:
                 (task.id, task.model_dump_json(), task.active, task.next_run),
             )
         return task
+
+    def _without_keys(self, call: Call) -> Call:
+        def clean(value: Any) -> Any:
+            if isinstance(value, str):
+                return self._redact(value)
+            if isinstance(value, dict):
+                return {key: clean(inner) for key, inner in value.items()}
+            return [clean(inner) for inner in value] if isinstance(value, list) else value
+
+        return Call(tool=call.tool, inputs=clean(call.inputs))
 
     def name_problem(self, name: str, task_id: str = "") -> str | None:
         if not _NAME.fullmatch(name) or len(name) > MAX_NAME:

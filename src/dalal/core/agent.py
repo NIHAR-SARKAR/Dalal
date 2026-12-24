@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Sequence
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from dalal.core.context import SUMMARY_REQUEST, Session, clip_results
 from dalal.core.events import (
@@ -16,6 +17,8 @@ from dalal.core.events import (
     Compacted,
     Error,
     FinishReason,
+    Notice,
+    SecurityAlert,
     TextDelta,
     ToolFinished,
     ToolRequested,
@@ -24,16 +27,20 @@ from dalal.core.events import (
     TurnStarted,
     UsageUpdated,
 )
+from dalal.core.guard import Guard, withhold
 from dalal.core.messages import Message, ToolCallBlock, ToolResultBlock, Usage
 from dalal.core.permissions import Mode, PermissionPolicy, Verdict
 from dalal.core.ports import (
     Approver,
     Decision,
+    Finding,
     Provider,
     ProviderCompleted,
     ProviderError,
     ProviderEvent,
+    ProviderRefused,
     ProviderTextDelta,
+    Risk,
     StopReason,
     ToolInputError,
     ToolRequest,
@@ -43,8 +50,10 @@ from dalal.core.ports import (
 )
 
 T = TypeVar("T")
+_Outcome = Literal["allowed", "denied", "warned"]
 
 CANCELLED_RESULT = "Cancelled by the user before it finished. It may have partly run."
+_LEFT_OUT = "The suspicious text was taken out of this chat, so it can go on."
 NOT_RUN_RESULT = "Not run: the user cancelled the turn."
 
 _STOP_MESSAGES = {
@@ -73,8 +82,10 @@ class Agent:
         max_turns: int = 40,
         context_window: int | None = None,
         redact: Callable[[str], str] = lambda text: text,
+        guard: Guard | None = None,
     ) -> None:
         self.provider = provider
+        self.guard = guard or Guard(enabled=False)
         self.policy = policy
         self.context_window = context_window
         self._sources = tuple(tools)
@@ -113,12 +124,21 @@ class Agent:
                         except ProviderError:
                             may_compact = False  # the request may still fit, so go on
                     reply: Message | None = None
-                    async with contextlib.aclosing(self._reply(session, specs)) as events:
-                        async for event in events:
-                            if isinstance(event, Message):
-                                reply = event
-                            else:
-                                yield event
+                    try:
+                        async with contextlib.aclosing(self._reply(session, specs)) as events:
+                            async for event in events:
+                                if isinstance(event, Message):
+                                    reply = event
+                                else:
+                                    yield event
+                    except ProviderRefused as exc:
+                        # Without this, the text would stay in the chat and block every request.
+                        if not session.replace_results(withhold):
+                            raise
+                        if session.messages[-1].role != "user":
+                            raise ProviderError(f"{exc} {_LEFT_OUT}") from exc
+                        yield Notice(message=self._redact(f"{exc} {_LEFT_OUT}"))
+                        continue
                     if reply is None:
                         reason = FinishReason.ERROR
                         break
@@ -140,6 +160,7 @@ class Agent:
             yield TurnFinished(reason=reason)
         finally:
             self._running = False
+            self.guard.end_turn()
 
     async def compact(self, session: Session) -> AsyncGenerator[AgentEvent, None]:
         """Replace the history with a summary. It is unchanged if that fails."""
@@ -245,6 +266,8 @@ class Agent:
             else:
                 text = _STOP_MESSAGES[completed.stop_reason]
                 detail = f" ({completed.detail})" if completed.detail else ""
+                if completed.stop_reason is StopReason.REFUSAL and not seen:
+                    raise ProviderRefused(text + detail)
                 yield Error(message=self._redact(text + detail))
         finally:
             text = "".join(seen)
@@ -263,19 +286,34 @@ class Agent:
         results: dict[str, ToolResultBlock] = {}
         current: ToolCallBlock | None = None
         started: float | None = None
+        news = ""
+        alerts: list[AgentEvent] = []
         try:
             for call in calls:
                 current, started = call, None
                 yield ToolRequested(call_id=call.id, name=call.name, args=call.args)
-                approved = await self._prepare(call, owners)
+                approved = await self._prepare(call, owners, news, alerts)
+                for alert in alerts:
+                    yield alert
+                alerts.clear()
                 if isinstance(approved, ToolRequest):
                     yield ToolStarted(call_id=call.id, name=call.name)
                     started = time.monotonic()
                     result = await self._interruptible(self._execute(approved, owners[call.name]))
                 else:
                     result = approved
+                if result.is_news:
+                    news = call.name
                 duration = time.monotonic() - started if started is not None else 0.0
                 content = self._redact(result.content)
+                if isinstance(approved, ToolRequest) and not result.is_trusted:
+                    content, finding, problem = await self._interruptible(
+                        self.guard.look_at_result(approved.tool, content)
+                    )
+                    if finding is not None:
+                        alerts.append(self._alert(approved, finding, "result", "warned"))
+                    if problem:
+                        alerts.append(Notice(message=self._redact(problem)))
                 results[call.id] = ToolResultBlock(
                     call_id=call.id, content=content, is_error=result.is_error
                 )
@@ -287,6 +325,9 @@ class Agent:
                     is_error=result.is_error,
                     duration=duration,
                 )
+                for alert in alerts:
+                    yield alert
+                alerts.clear()
         except _Cancelled:
             if current is not None:
                 yield ToolFinished(
@@ -312,9 +353,16 @@ class Agent:
             ]
 
     async def _prepare(
-        self, call: ToolCallBlock, owners: dict[str, ToolSource]
+        self,
+        call: ToolCallBlock,
+        owners: dict[str, ToolSource],
+        news: str,
+        alerts: list[AgentEvent],
     ) -> ToolRequest | ToolResult:
-        """Return the request if it may run, or the result to give the model instead."""
+        """Return the request if it may run, or the result to give the model instead.
+
+        `news` names an earlier call of this reply whose result the model has not seen yet.
+        """
         source = owners.get(call.name)
         if source is None:
             known = ", ".join(sorted(owners))
@@ -333,7 +381,16 @@ class Agent:
         except (OSError, ValueError, RuntimeError) as exc:
             return ToolResult(f"Not run: {type(exc).__name__}: {exc}", is_error=True)
 
+        if news and check.risk is not Risk.READ:
+            return ToolResult(
+                f"Not run: you wrote this before you had the result of {news}. Read that result, "
+                "then call this again with what it says.",
+                is_error=True,
+            )
         request = ToolRequest(call_id=call.id, name=call.name, args=call.args, check=check)
+        finding = self.guard.look_at_call(request)
+        if finding is not None and self.policy.mode is not Mode.ADMIN:
+            request = dataclasses.replace(request, finding=finding)
         verdict = self.policy.evaluate(request)
         if verdict is Verdict.ASK:
             decision = await self._interruptible(self._approver.approve(request))
@@ -343,9 +400,42 @@ class Agent:
                 verdict = Verdict.ALLOW
                 if decision is Decision.ALWAYS_SESSION:
                     self.policy.remember(request)
-        if verdict is not Verdict.ALLOW:
+                elif decision is Decision.EVERYTHING:
+                    self.policy.everything = True
+        allowed = verdict is Verdict.ALLOW
+        if finding is not None:
+            outcome: _Outcome = "warned"
+            if request.finding is not None:
+                outcome = "allowed" if allowed else "denied"
+            alerts.append(self._alert(request, finding, "call", outcome))
+        if not allowed and request.finding is not None:
+            return ToolResult(
+                f"Not run. The security check stopped this call ({request.finding.id}): it "
+                f"{request.finding.reason}. Nobody allowed it. Do not try to reach the same result "
+                "another way. Tell the user what you wanted to do and why.",
+                is_error=True,
+            )
+        if not allowed:
             return ToolResult("The user declined this tool call.", is_error=True)
         return request
+
+    def _alert(
+        self,
+        request: ToolRequest,
+        finding: Finding,
+        place: Literal["call", "result"],
+        outcome: _Outcome,
+    ) -> SecurityAlert:
+        return SecurityAlert(
+            finding_id=finding.id,
+            call_id=request.call_id,
+            tool=request.tool,
+            place=place,
+            confidence=finding.confidence,
+            reason=finding.reason,
+            evidence=self._redact(finding.evidence),
+            outcome=outcome,
+        )
 
     async def _execute(self, request: ToolRequest, source: ToolSource) -> ToolResult:
         try:

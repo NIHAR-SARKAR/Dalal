@@ -22,6 +22,7 @@ def request(risk: Risk, *, key: str = "k", outside: bool = False) -> ToolRequest
         (Mode.APPROVE, Q, Q, Q, Q),
         (Mode.SMART, A, Q, Q, Q),
         (Mode.CHAT, D, D, D, D),
+        (Mode.ADMIN, A, Q, Q, Q),
     ],
 )
 def test_mode_table(
@@ -56,3 +57,32 @@ def test_forget_all() -> None:
     policy.remember(request(Risk.WRITE))
     policy.forget_all()
     assert policy.evaluate(request(Risk.WRITE)) is Q
+
+
+def test_admin_always_covers_the_whole_tool_everywhere() -> None:
+    policy = PermissionPolicy(Mode.ADMIN, always=lambda tool: tool == "chai__scan")
+    assert policy.evaluate(request(Risk.EXECUTE, key="chai__scan")) is A
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell:ls")) is Q
+    policy.remember(request(Risk.EXECUTE, key="shell:ls"))
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell:rm", outside=True)) is A
+    assert policy.evaluate(request(Risk.WRITE, key="write_file", outside=True)) is Q
+    policy.forget_all()  # a new chat
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell:ls")) is A
+
+    policy.mode = Mode.SMART  # nothing of this is left outside admin mode
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell:ls")) is Q
+    assert policy.evaluate(request(Risk.EXECUTE, key="chai__scan")) is Q
+    policy.mode = Mode.ADMIN
+    policy.revoke("shell")
+    assert policy.evaluate(request(Risk.EXECUTE, key="shell:ls")) is Q
+
+
+def test_everything_ends_with_admin_mode() -> None:
+    policy = PermissionPolicy(Mode.ADMIN)
+    policy.everything = True
+    assert policy.evaluate(request(Risk.EXECUTE, outside=True)) is A
+    policy.mode = Mode.AUTO
+    assert policy.evaluate(request(Risk.EXECUTE, outside=True)) is Q
+    policy.mode = Mode.ADMIN
+    policy.revoke()
+    assert policy.evaluate(request(Risk.EXECUTE)) is Q

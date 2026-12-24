@@ -133,6 +133,60 @@ class Profile(BaseModel):
         return value.rstrip("/")
 
 
+class BrowserSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    visible: bool = False
+    """Show the window while the model works. Scheduled tasks never do."""
+    search_url: str = ""
+    """A search page to use in place of the search service. {} stands for the words."""
+
+    @field_validator("search_url")
+    @classmethod
+    def _check_search(cls, value: str) -> str:
+        if value and (not value.startswith(("http://", "https://")) or "{}" not in value):
+            raise ValueError("must be an address with {} where the words go")
+        return value
+
+
+class SecuritySettings(BaseModel):
+    """The check in `core/guard.py`. It looks at tool calls and at what tools return."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    threshold: float = Field(default=0.8, ge=0.01, le=1)
+    """How sure it has to be, from 0.01 to 1. Lower asks more often."""
+    classifier_url: str = ""
+    """A service that also judges what tools return. It gets those texts."""
+    classifier_key_env: str = ""
+    """The environment variable with its key."""
+
+    @field_validator("classifier_url")
+    @classmethod
+    def _check_address(cls, value: str) -> str:
+        if not value:
+            return value
+        parts = urlsplit(value)
+        local = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+        if not parts.hostname or not (
+            parts.scheme == "https" or (parts.scheme == "http" and local)
+        ):
+            raise ValueError("needs https, or http on this computer")
+        return value
+
+
+class ResearchSettings(BaseModel):
+    """What a new research starts with. Each one can have its own."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["md", "txt"] = "md"
+    rounds: int = Field(default=3, ge=1, le=10)
+    words: int = Field(default=1_500, ge=200, le=10_000)
+
+
 class Settings(Profile):
     mode: Mode = Mode.SMART
     max_turns: int = Field(default=40, ge=1)
@@ -143,6 +197,15 @@ class Settings(Profile):
     """MCP servers by name."""
     disabled_plugins: list[str] = Field(default_factory=list)
     """Read only from the user's own config: a project cannot turn plugins on or off."""
+
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
+    """Read only from the user's own config, see `read_browser`."""
+
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
+    """Read only from the user's own config, see `read_security`."""
+
+    research: ResearchSettings = Field(default_factory=ResearchSettings)
+    """Read only from the user's own config, see `read_research`."""
 
     key_storage: Literal["auto", "file"] = "auto"
     """Where typed keys go. Read only from the user's own config. `file` never uses a keyring."""
@@ -270,6 +333,21 @@ def read_profiles(path: Path) -> dict[str, Settings]:
     return {name: merge(profile) for name, profile in saved.items()}
 
 
+def read_browser(path: Path) -> BrowserSettings:
+    """A project cannot turn the browser on, or change where searches go."""
+    return merge(read_config(path)).browser
+
+
+def read_security(path: Path) -> SecuritySettings:
+    """A project cannot turn the check off, make it blind, or send texts somewhere."""
+    return merge(read_config(path)).security
+
+
+def read_research(path: Path) -> ResearchSettings:
+    """A project cannot make a research longer, because that costs the user tokens."""
+    return merge(read_config(path)).research
+
+
 def _validate(data: Mapping[str, Any], source: str) -> Settings:
     try:
         return Settings.model_validate(dict(data))
@@ -285,10 +363,10 @@ def save_user_config(path: Path, changes: Mapping[str, Any]) -> None:
     data = read_config(path) | dict(changes)
     data = {key: value for key, value in data.items() if value is not None}
     _validate(data, str(path))
-    _replace(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+    replace_file(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
 
 
-def _replace(path: Path, text: str) -> None:
+def replace_file(path: Path, text: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -309,12 +387,12 @@ class TrustStore:
         self._path = path
 
     def is_trusted(self, folder: Path, content: str) -> bool:
-        return self._load().get(str(folder.resolve())) == _digest(content)
+        return self._load().get(str(folder.resolve())) == digest(content)
 
     def trust(self, folder: Path, content: str) -> None:
-        _replace(
+        replace_file(
             self._path,
-            json.dumps(self._load() | {str(folder.resolve()): _digest(content)}, indent=2),
+            json.dumps(self._load() | {str(folder.resolve()): digest(content)}, indent=2),
         )
 
     def _load(self) -> dict[str, str]:
@@ -325,5 +403,5 @@ class TrustStore:
         return data if isinstance(data, dict) else {}
 
 
-def _digest(content: str) -> str:
+def digest(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()

@@ -100,7 +100,7 @@ async def test_the_tools_do_not_open_it(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(cfg, "user_config_dir", lambda: tmp_path)
     file = KeyFile(tmp_path / "secrets.yaml")
     tools = builtin_tools(tmp_path)
-    with pytest.raises(ToolInputError, match="API keys"):
+    with pytest.raises(ToolInputError, match="holds keys"):
         await tools.call("write_file", {"path": "secrets.yaml", "content": "x"})
     assert not file.exists()
 
@@ -114,7 +114,7 @@ async def test_the_tools_do_not_open_it(tmp_path: Path, monkeypatch: pytest.Monk
             ("edit_file", {"old_text": KEY, "new_text": "x"}),
             ("search", {"pattern": "."}),
         ):
-            with pytest.raises(ToolInputError, match="API keys"):
+            with pytest.raises(ToolInputError, match="holds keys"):
                 await tools.call(tool, {"path": name, **more})
     found = await tools.call("search", {"pattern": KEY})
     assert found.content.splitlines() == [f"other.txt:1: {KEY} here too"]

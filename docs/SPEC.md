@@ -1,30 +1,41 @@
 # Dalal(agent) specification
 
+## Focus
+An MCP client for the console first, the same on each system and easy to install. Scheduled tasks and
+agentic work build on it. The README says this in short, and `docs/` has a guide for each subject.
+
 ## Names
 Product "Dalal(agent)". Command `dalal`. Import `dalal`. PyPI package `dalal-agent`
 (`dalal` is already taken on PyPI).
 
 ## Stack
 Typer, prompt_toolkit, Rich, Pydantic v2, anthropic, openai, `mcp>=2.3,<3`, PyYAML,
-platformdirs, keyring, sqlite3. Tooling: uv (commit `uv.lock`), ruff, mypy, pytest,
+platformdirs, keyring, sqlite3, playwright. Tooling: uv (commit `uv.lock`), ruff, mypy, pytest,
 import-linter, PyInstaller (release only).
 
 ## Layout
 ```
 src/dalal/
-  core/       agent.py events.py messages.py permissions.py context.py ports.py
+  core/       agent.py events.py messages.py permissions.py context.py ports.py inputs.py
+              guard.py
   providers/  anthropic.py openai_compat.py openai_responses.py azure.py bedrock.py
   tools/      registry.py files.py shell.py search.py
   mcp/        manager.py adapter.py
   skills/     loader.py tool.py
   plugins/    api.py loader.py tools.py
-  scheduler/  when.py store.py permission.py runner.py tool.py
+  browser/    driver.py session.py search.py tools.py
+  scheduler/  when.py store.py permission.py runner.py tool.py calls.py
+  security/   classifier.py log.py
+  research/   model.py store.py web.py researcher.py report.py tool.py
   recipes.py loading.py
   storage/    config.py project.py secrets.py keyfile.py unlock.py sessions.py
-  cli/        app.py startup.py headless.py repl.py home.py prompts.py mentions.py render.py
-              scheduled.py schedule_view.py
-              theme.py animations.py commands/
-assets/       dalal-logo.png and the pictures in README
+              about.py admin.py
+  cli/        app.py startup.py headless.py repl.py home.py prompts.py form.py mentions.py render.py
+              scheduled.py schedule_view.py research_view.py
+              research_summary.py
+              theme.py animations.py effects.py commands/
+assets/       dalal-logo.png and the pictures in README and docs
+docs/         SPEC.md, a guide for each subject, releases/ (notes)
 tests/
 scripts/      install.sh install.ps1 build_binary.py build_manifests.py
 examples/     dalal-hello/ (a plugin package)
@@ -60,13 +71,15 @@ class Agent:
   and passes `allow_tools=False`, which becomes `tool_choice: none`.
 
 Events (Pydantic, JSON serialisable): TurnStarted, TextDelta, ToolRequested, ToolStarted,
-ToolFinished, UsageUpdated, Compacted, Error, TurnFinished.
+ToolFinished, UsageUpdated, Compacted, SecurityAlert, Notice, Error, TurnFinished.
 Messages are provider neutral; each provider adapter converts them.
 
 ## Agent loop
 1. Send system prompt, history and tool specs; stream the reply.
 2. For each tool call, check permission, run it, append the result.
 3. Repeat until no tool calls or `max_turns` (40).
+- After a result marked `is_news` (the web), later calls of the same reply that are not reads are not
+  run: the model wrote them without the result, often with a guess in its place.
 - Unknown tools, bad arguments, denials and tool failures return to the model as results.
 - Esc or Ctrl+C cancels the turn and leaves history valid (no tool call without a result).
 - A refused or cut-off reply is an error: none of its tool calls run, and only its text is kept.
@@ -93,17 +106,69 @@ read_file, write_file, edit_file (exact find and replace), list_dir, search, she
 (PowerShell on Windows, bash or zsh elsewhere). Timeouts and output caps on all.
 Each tool declares risk: read, write or execute.
 
+## Browser
+- `web_search` asks the public MCP server of Exa (`browser/search.py`), because search pages refuse
+  automated browsers or give them wrong results without saying so. It needs no key and no browser.
+  `search_url` names a search page to use instead.
+- `web_open`, `web_look` and `web_act` use Playwright for Python with an installed Chrome, Edge, Brave or
+  Chromium, or a Chromium that Dalal fetched. They are offered only when both parts are there.
+- An address that came from the user, a search or a page is a read. Others are asked about, so that the
+  model cannot carry data out in an address, and refused where nobody can answer. Private addresses that
+  the user did not type are always asked about. "Always" covers one site.
+- Sign-ins are cookies in one private file, not a browser profile, so a chat and a task can work at the same
+  time. The file tools refuse it, as they do `secrets.yaml`. The user signs in by hand (`/browser open`).
+- A website that leads to a private address is not read. Linux systems that do not allow the browser's
+  sandbox run it without. A hidden browser never overwrites sign-ins that are newer than its own.
+- Values of password fields are hidden. The browser gets no API keys in its environment. No downloads.
+- No disguise: Dalal does not hide that the browser is automated, and does not solve human tests.
+- The packaged program leaves Playwright's driver out, because it would unpack 100 MB at every start.
+  `/browser` fetches it once after a yes, from the address and checksum that the build took from `uv.lock`.
+- `browser: {enabled, visible, search_url}` is read only from the user's own config.
+
+## About the user
+Files in `~/.dalal/workspace` (`storage/about.py`): `USER.md` (details), `SOUL.md` (tone), `AGENT.md` (rules)
+and `memory/MEMORY.md`. The first and last go in the system prompt as data, the others as instructions,
+each up to a limit. They apply to chats, `run` and scheduled tasks. The `remember` tool only proposes, for any of
+the four files: the user confirms the lines in every mode, and it is absent where nobody can. Its action `ask` has the
+program ask the user, whose typed answers go in `USER.md`. In a chat the system prompt says when to use it. Lines that look like a password or
+key are refused.
+
 ## Permission modes
 - auto: run everything
 - approve: ask for every tool
 - smart (default): run read, ask for write and execute
 - chat: no tools
+- admin: run read in the folder, ask about every other tool until "always"
 
-Paths outside the working folder are asked about in every mode, including auto, one call at
+Admin mode (`cli/commands/admin.py`) comes only from `dalal --admin` (or `-admin`), `--mode admin` or `/admin`: a
+config file or variable that sets it is an error, and it is never saved. "Always" covers the whole tool with any
+arguments and any path, and is kept in `<config>/admin-tools.json` (`storage/admin.py`) with a digest of where the
+tool comes from, so another MCP server with the same name is asked about. "Everything" ends the questions until
+Dalal closes or admin mode ends. Both count only in admin mode. A note tells the model not to ask for permission
+in words. It says nothing about what a model may refuse. `run` and scheduled tasks have no admin mode.
+
+Paths outside the working folder are asked about in every other mode, including auto, one call at
 a time. "Always this session" covers the exact command for shell, and the whole tool
 otherwise. Shell commands cannot be confined to the folder.
 MCP tools count as execute unless the user marked the server trusted and the tool
 declares itself read-only. Non-interactive runs deny anything that needs approval.
+
+## Security check
+Guide: `docs/security.md`. `core/guard.py` holds patterns with a confidence each; several signs add up. It only
+reads text, and every pattern is limited so that hostile text cannot make it slow.
+- Before a call: commands and arguments of tools that act, and the path for file tools. From `threshold` on, the call
+  gets a `Finding`: the policy asks in every mode except admin, "always" does not cover it, and unattended runs refuse.
+- After a call: results are data, so orders for the model in them are a finding. Invisible Unicode tag characters are
+  taken out. The model gets a warning with the text, and until the turn ends each call that is not a read is a finding.
+  Results marked `is_trusted` (skills, memory) are left alone. Attached files and fixed calls of tasks are checked too.
+- A service with its own filter (Azure) can refuse the conversation because of such a text, and would refuse every later
+  request too. `ProviderRefused` makes the agent take the flagged results out of the history and ask again.
+- Admin mode only reports, because the user asked for no limits there.
+- `security: {enabled, threshold, classifier_url, classifier_key_env}` is read only from the user's own config.
+- The classifier is optional, takes the text classification format of Hugging Face, and judges results only. It gets
+  their text, so it needs https or this computer. If it fails, the patterns decide alone.
+- `SecurityAlert` events go in `<data>/security.log`, redacted. `/security` shows them.
+- Tests never rely on the check to prevent harm: what they flag is harmless if it runs.
 
 ## Config
 `base_url`, `api`, `api_key_env`, `max_tokens` and `context_window` are optional and describe the
@@ -194,7 +259,44 @@ folder, keys redacted. Plans are once, every so often, daily (on some days, ever
   Untrusted project files are left out, as in `run`.
 - A run more than 90 seconds late is missed. In an open Dalal it is only told about. At the start, the
   user is asked which missed tasks to run.
+- A task can have `calls`: tools with inputs that the user filled in. They run first, in order, without the
+  model and exactly like that. One that fails does not stop the others, but the run counts as failed. JSON with an
+  `error` counts as a failure too. The answer lists what ran, written by the program because models get it wrong.
+  With a request, the model gets the results as data, unless all failed. Without one, the results are the answer and no model is used. A call gives the model no right to the tool.
+- `core/inputs.py` turns the JSON schema of any tool into questions and checks the answers, and `cli/form.py`
+  asks them. It knows no tool by name. What it cannot turn into a question is typed as JSON.
+- Tools are chosen in a list that opens: a row for each server, with its tools inside. A marked server means all
+  its tools (`server__*`). To know the tools, a chat waits for its servers, and `dalal scheduler` starts them.
 - The last 20 results of a task are kept.
+
+## Research
+Guide: `docs/research.md`. The program runs the loop, and the model only thinks: it gets no tools, one request at a
+time without a history, and answers in JSON.
+- `model.py`: `State` says what is still to do (`queries`, `pages`, `fresh`), so going on is the same as starting.
+  It is saved after each step in `research.db` (tables research, pages, steps), keys redacted.
+- A round: search, read, take facts out of pages, compare, check the proofs, find gaps. It ends when every question
+  has an answer (not before round 2), when nothing new came, or at the limit of rounds.
+- Checks by the program: a quote must be on the page word for word. `confirmed` needs two owners of websites with
+  different words, `disputed` follows from quotes against it. The model never says how sure something is.
+- `web.py` reads pages with httpx2, says what it is, follows `robots.txt`, refuses private addresses after each
+  redirect, and uses the browser only for pages without text. A refusal is accepted, and the extract is used.
+  Only the passages with the wanted words go to the model.
+- `guard.py` looks at each page, and passages with orders are left out.
+- `report.py` puts the report together from the model's prose and the saved facts. Format and length can change
+  later without the model. The word limit covers everything but the sources. A file the user changed is not replaced.
+- `Tally` in the state counts requests to the model, searches, opened pages and seconds of work, over all runs. A
+  repeated one counts again. `cli/research_summary.py` draws the card at the end from it in 1.8 s. This is the one
+  effect that the model of a chat waits for.
+- Status: pending, running, completed, failed, cancelled. A running one whose program is silent for 90 seconds is
+  shown as interrupted. Only one program works on a research.
+- The `research` tool proposes one in a chat, and the user confirms, except in admin mode. It is absent in `run`.
+  `/research` and `dalal research` need no model for lists, logs and exports.
+- In a scheduled task it is a tool like the others (`_Research` in `cli/scheduled.py`): offered to the model if the user
+  chose it, or a fixed call. Choosing it is the consent. Rounds, words and format from the
+  model count only if the request names them (`only_named`), because nobody is there to see the cost. Its result is text for the user and the model, and the
+  program adds the report's path and the numbers if the model leaves them out. No new round begins after half of the
+  task's time, so that a report is written before the task ends.
+- `research: {format, rounds, words}` is read only from the user's own config.
 
 ## Undo
 `/undo` puts back the files that the last turn changed with `write_file` and `edit_file`, byte for
@@ -252,16 +354,16 @@ itself (`platform.yml`), each program with its own `.sha256`, so one that fails 
 The release is hidden until it has a program. The formula comes last, because it names three programs. There is no build for Macs with an ARM processor. The license is MIT.
 
 ## Commands
-Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
+Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal research [start|resume|list|show|log|export|archive|delete|settings]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
 `dalal configure`, `dalal mcp [add|list|remove]`, `dalal skills list`,
-`dalal recipe [list|show]`, `dalal plugins list`, `dalal info`, `dalal doctor`.
+`dalal recipe [list|show]`, `dalal plugins list`, `dalal profile`, `dalal browser`, `dalal info`, `dalal doctor`.
 `dalal configure` is a menu: model and provider, add, switch or remove MCP servers, chat settings.
 It offers services by name (`cli/commands/services.py`); most are `openai_compat` with a known
 address. It can send a test message with a tool, and starts a new MCP server once before saving it.
 For MCP servers it stores the names of variables, never their values. `dalal mcp add` without
 arguments asks the same questions. The first `dalal` goes straight to choosing a model.
-Chat: /help /configure /profile /model /mode /tools /mcp /skills /recipe /resume /scheduler /undo /compact /status /doctor
-/clear /cls /theme /exit.
+Chat: /help /configure /profile /browser /model /mode /admin /security /tools /mcp /skills /recipe /resume /scheduler /research /undo /compact /status /doctor
+/clear /cls /theme /exit. `/model` also switches to a saved model.
 `/configure` is the same menu inside a chat (`Setup.chat`), and changes apply to it at once. The user
 says whether each is for this chat only or also for new ones, and is told if the project's settings or
 the environment win over it. A command with a value, such as `/mode auto`, is for this chat only.
@@ -279,16 +381,22 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 | warning | #D9A441 | #8A6100 |
 | error | #E0605A | #B3261E |
 
-- Home screen: a small robot and the "DALAL" wordmark in a green gradient, then model, folder,
-  chat, mode and what is loaded. The letters flip into place in 0.9 s, and the robot blinks
+- Home screen: a small robot and the "DALAL" wordmark in a green gradient, the version in
+  muted text, then model, folder, chat, mode and what is loaded. Signs fall down the screen for 1.3 s and
+  leave all this behind, light runs over the logo, and the robot blinks
 - While working: one plain line with a small spinning circle, what is running or "Thinking", seconds, "Esc to cancel"
 - Questions are lists to move through with the arrow keys, or lines to type (`cli/prompts.py`).
   Long lists can be searched. A question that is answered shrinks to one line. Esc cancels
-- Effects are pure functions of the time (`cli/animations.py`), so they never add delay
-- Live Markdown, about 12 redraws a second at most
+- What Dalal prints is deciphered from signs in 0.2 s for a line and 0.5 s for more (`cli/effects.py`): headings,
+  lists, answers to questions, checks, news. Warnings and errors do it in their own colour. It ends with exactly
+  what would have been printed. Only the last screenful moves
+- Effects are pure functions of the time (`cli/animations.py`), and none of them makes the model wait: the line of
+  a finished tool moves while the next step already runs. Nothing moves while the user types a message
+- Light passes over the active row of a list and over what is running. Leaving closes a beam to a point
+- Live Markdown, about 12 redraws a second at most. A few signs run ahead of the text and never cover it
 - One line per tool: spinner, then tick or cross with duration
 - After a turn, its tokens in and out, without prices because these differ by contract
-- Approval panel with the exact command or diff: yes, no, always this session. It starts on no,
+- Approval panel with the exact command or diff, complete before the question appears: yes, no, always this session. It starts on no,
   so a stray Enter allows nothing
 - Status bar: context gauge (amber from 60%, red from 80%), model, mode, servers starting, the task
   that runs or comes next, folder
@@ -309,11 +417,11 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 ## Phases
 1. Core, two providers, built-in tools, four modes, themed REPL, `configure`.
    Done when: it can fix a failing test in a sample project.
-   Status: built. See README for what is untested.
+   Status: built. See `docs/development.md` for what is untested.
 2. MCP, skills, context files, sessions, compaction, `run`, install scripts, release CI
    (test matrix of 3 systems, with Linux on x64 and ARM, PyInstaller binaries with SHA-256 checksums on tags).
    Done when: a third-party MCP server and a custom skill work with no code change.
    Status: built. The repository is https://github.com/NIHAR-SARKAR/Dalal.
 3. Plugins, YAML recipes with parameters, Homebrew and winget manifests.
    Done when: an outside package adds a tool and a command.
-   Status: built. See README for what is untested.
+   Status: built. See `docs/development.md` for what is untested.

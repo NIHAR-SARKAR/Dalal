@@ -33,6 +33,8 @@ class Chosen:
     async def approve(self, request: ToolRequest) -> Decision:
         """Implements Approver. For a call through `mcp_call`, the real tool counts."""
         name = request.check.session_key if request.name == CALL else request.name
+        if request.finding is not None:
+            return Decision.NO  # the log says why, and the result of the task too
         if request.name == LOOK_UP:
             return Decision.YES  # it only describes the tools
         if self.permits(name) and not request.check.outside_paths:

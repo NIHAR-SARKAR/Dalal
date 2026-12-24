@@ -23,6 +23,7 @@ from dalal.core.ports import (
     ProviderCompleted,
     ProviderError,
     ProviderEvent,
+    ProviderRefused,
     ProviderTextDelta,
     StopReason,
     ToolSpec,
@@ -115,9 +116,9 @@ class OpenAICompatProvider:
                     delta = choice.delta
                     if delta is None:
                         continue
-                    if delta.content:
-                        text.append(delta.content)
-                        yield ProviderTextDelta(delta.content)
+                    if said := _text(delta.content):
+                        text.append(said)
+                        yield ProviderTextDelta(said)
                     if delta.refusal:
                         refusal.append(delta.refusal)
                     for part in delta.tool_calls or ():
@@ -177,6 +178,9 @@ def to_openai(system: str, messages: list[Message]) -> list[dict[str, Any]]:
                     {"role": "tool", "tool_call_id": block.call_id, "content": content}
                 )
         entry: dict[str, Any] = {"role": message.role}
+        if message.text and message.role == "user" and converted[-1]["role"] == "tool":
+            # The answer to the results was cut off. Mistral insists that there is one.
+            converted.append({"role": "assistant", "content": "(I was interrupted.)"})
         if message.text:
             entry["content"] = message.text
         if message.tool_calls:
@@ -194,6 +198,14 @@ def to_openai(system: str, messages: list[Message]) -> list[dict[str, Any]]:
     return converted
 
 
+def _text(content: Any) -> str:
+    """Mistral's models send a list of parts, not a string, when they refer to a tool result."""
+    if isinstance(content, list):
+        parts = (part.get("text") for part in content if isinstance(part, dict))
+        return "".join(part for part in parts if isinstance(part, str))
+    return content or ""
+
+
 def _usage(usage: Any) -> Usage:
     details = usage.prompt_tokens_details
     cached = (details.cached_tokens or 0) if details is not None else 0
@@ -205,6 +217,11 @@ def _usage(usage: Any) -> Usage:
 
 
 def api_error(exc: openai.APIError) -> ProviderError:
+    if "content_filter" in f"{exc.code} {exc.body}":
+        return ProviderRefused(
+            "The filter of the model's service stopped this. It takes something in this chat for "
+            "an attack or for forbidden content."
+        )
     match exc:
         case openai.AuthenticationError():
             text = "The server rejected the API key. Run `dalal configure` to set a new one."

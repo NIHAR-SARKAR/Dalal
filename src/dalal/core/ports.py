@@ -29,6 +29,11 @@ class ToolSpec:
 class ToolResult:
     content: str
     is_error: bool = False
+    is_news: bool = False
+    """The model has to read this before it acts, so later calls of the same reply that change or
+    send something are not run: they were written without it, often with a guess in its place."""
+    is_trusted: bool = False
+    """Written by the user or by Dalal, so instructions in it are meant to be followed."""
 
 
 @dataclass(frozen=True)
@@ -47,9 +52,29 @@ class ToolCheck:
     risk: Risk
     preview: Preview
     session_key: str
-    """Calls sharing this key are covered by one "always this session" answer."""
+    """Calls sharing this key are covered by one "always this session" answer.
+    It is the name of the tool, or starts with the name and a colon."""
     outside_paths: frozenset[Path] = frozenset()
     """Resolved paths outside the working folder that the call would touch."""
+
+
+@dataclass(frozen=True)
+class Finding:
+    """What the security check found."""
+
+    confidence: float
+    reasons: tuple[str, ...]
+    evidence: str
+    """The part of the text that led to it."""
+    id: str
+
+    @property
+    def percent(self) -> int:
+        return round(self.confidence * 100)
+
+    @property
+    def reason(self) -> str:
+        return ", ".join(self.reasons)
 
 
 @dataclass(frozen=True)
@@ -58,17 +83,27 @@ class ToolRequest:
     name: str
     args: dict[str, Any]
     check: ToolCheck
+    finding: Finding | None = None
+    """Set if the security check wants a person to look at this call."""
+
+    @property
+    def tool(self) -> str:
+        """The tool that does the work, also if it is called through another one."""
+        return self.check.session_key.partition(":")[0]
 
     @property
     def can_remember(self) -> bool:
-        """Access outside the working folder is approved one call at a time."""
-        return not self.check.outside_paths
+        """Access outside the working folder, and what the security check found, is approved one
+        call at a time."""
+        return not self.check.outside_paths and self.finding is None
 
 
 class Decision(StrEnum):
     YES = "yes"
     NO = "no"
     ALWAYS_SESSION = "always_session"
+    EVERYTHING = "everything"
+    """Only in admin mode: do not ask about any tool until the program ends."""
 
 
 class StopReason(StrEnum):
@@ -107,6 +142,10 @@ class ModelInfo:
 
 class ProviderError(Exception):
     """A provider failure with a message fit to show the user."""
+
+
+class ProviderRefused(ProviderError):
+    """A filter of the service did not let the conversation through."""
 
 
 class ToolInputError(Exception):

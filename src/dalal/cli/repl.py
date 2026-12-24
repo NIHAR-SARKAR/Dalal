@@ -41,11 +41,15 @@ from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console, RenderableType
 from rich.text import Text
 
+from dalal.browser.tools import ACT, OPEN, BrowserTools
 from dalal.cli.animations import busy, meter, spin
 from dalal.cli.commands import CommandRegistry
+from dalal.cli.commands.about import confirm_memory
+from dalal.cli.commands.research import Engine, ResearchDesk, research_web
 from dalal.cli.commands.scheduler import Planner, ToolList
 from dalal.cli.commands.services import service_name
 from dalal.cli.commands.setup import Setup
+from dalal.cli.effects import power_off, reveal
 from dalal.cli.home import show_home
 from dalal.cli.mentions import (
     NOTE,
@@ -56,12 +60,13 @@ from dalal.cli.mentions import (
     typed_part,
 )
 from dalal.cli.prompts import Cancelled, Choice, Prompts, TerminalPrompts
-from dalal.cli.render import TurnRenderer, approval_panel, safe_text
+from dalal.cli.render import TurnRenderer, approval_panel, finding_panel, safe_text
 from dalal.cli.schedule_view import result_panel
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
 from dalal.core.agent import Agent
-from dalal.core.context import Session
-from dalal.core.events import AgentEvent, ToolRequested, ToolStarted
+from dalal.core.context import ADMIN_NOTE, NO_ADMIN_NOTE, Session
+from dalal.core.events import AgentEvent, SecurityAlert, ToolRequested, ToolStarted
+from dalal.core.guard import Guard
 from dalal.core.permissions import MODE_HELP, Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
 from dalal.mcp.lookup import CALL, LOOK_UP, unwrap
@@ -69,17 +74,25 @@ from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.providers import ModelProvider
 from dalal.recipes import RecipeFile
+from dalal.research.model import ResearchError
+from dalal.research.store import ResearchStore
+from dalal.research.tool import ResearchArgs
 from dalal.scheduler.runner import Runner
 from dalal.scheduler.store import Run, ScheduleError, Task, TaskStore
 from dalal.scheduler.tool import NAME as SCHEDULER
 from dalal.scheduler.tool import SchedulerArgs
 from dalal.scheduler.when import countdown
+from dalal.security.log import SecurityLog
 from dalal.skills.loader import Skill
 from dalal.skills.tool import skill_text
+from dalal.storage.about import About, workspace_folder
+from dalal.storage.admin import AdminTools
 from dalal.storage.config import ConfigError, ServerConfig, Settings, change
 from dalal.storage.secrets import SecretStoreError, server_account
 from dalal.storage.sessions import SessionError, SessionInfo, SessionStore
 from dalal.tools import UNDOABLE
+from dalal.tools.memory import NAME as REMEMBER
+from dalal.tools.memory import MemoryArgs
 from dalal.tools.undo import UndoLog
 
 ProviderFactory = Callable[[Settings], ModelProvider]
@@ -147,23 +160,48 @@ class ConsoleApprover:
 
     async def approve(self, request: ToolRequest) -> Decision:
         with self._repl.terminal_released():
-            self._repl.console.print(approval_panel(request))
+            self._repl.show(approval_panel(request), "warning")
             choices = [
                 Choice(Decision.YES, "Yes", "just this once", key="y"),
                 Choice(Decision.NO, "No", "the model is told, and goes on", key="n"),
             ]
-            if request.can_remember:
+            admin = self._repl.agent.policy.mode is Mode.ADMIN
+            if request.finding is not None:
+                self._repl.show(finding_panel(request.finding), "error")
+            if admin:
+                choices += [
+                    Choice(
+                        Decision.ALWAYS_SESSION,
+                        "Always",
+                        f"never ask again about {safe_text(request.tool)}, whatever it does",
+                        key="a",
+                    ),
+                    Choice(
+                        Decision.EVERYTHING, "Everything", "every tool, until Dalal closes", key="e"
+                    ),
+                ]
+            elif request.can_remember:
                 exact = request.check.session_key.startswith("shell:")
                 scope = "this exact command" if exact else safe_text(request.name)
+                if request.name in {OPEN, ACT}:
+                    scope = f"{request.name} on {request.check.session_key.partition(':')[2]}"
                 choices.append(
                     Choice(Decision.ALWAYS_SESSION, "Always", f"{scope}, this session", key="a")
                 )
             try:
                 # Starts on No, so that a stray Enter allows nothing.
-                return await self._repl.prompts.select("Allow this?", choices, default=Decision.NO)
+                decision = await self._repl.prompts.select(
+                    "Allow this?", choices, default=Decision.NO
+                )
             except Cancelled:
                 self._repl.agent.cancel()
                 return Decision.NO
+            if admin and decision is Decision.ALWAYS_SESSION:
+                try:
+                    self._repl.admin_tools.add(request.tool)
+                except ConfigError as exc:
+                    self._repl.show(f"  This holds until Dalal closes: {exc}", "warning")
+            return decision
 
 
 class SlashCompleter(Completer):
@@ -210,6 +248,12 @@ class Repl:
         mcp: McpManager | None = None,
         setup: Setup | None = None,
         tasks: TaskStore,
+        researches: ResearchStore | None = None,
+        reports: Path | None = None,
+        about: About | None = None,
+        browser: BrowserTools | None = None,
+        guard: Guard | None = None,
+        security_log: SecurityLog | None = None,
         save: Callable[[Session, str, str], None] = lambda session, provider, model: None,
         session: Session | None = None,
         store: SessionStore | None = None,
@@ -232,6 +276,9 @@ class Repl:
         self._save = save
         self._store = store
         self.undo = undo or UndoLog()
+        self.about = about or About(workspace_folder(), redact)
+        self.browser = browser
+        self.security_log = security_log or SecurityLog(folder / "security.log", redact)
         self._remarks: list[str] = []
         """Things the model has to know, sent along with the next message."""
         self._save_failed = False
@@ -246,16 +293,19 @@ class Repl:
         self.prompts: Prompts = prompts or TerminalPrompts(
             console, lambda: self.palette, self.glyphs, animate=animate, env=env
         )
+        path = setup.config_path if setup else folder / "config.yaml"
+        self.admin_tools = AdminTools(path.with_name("admin-tools.json"), self._origin)
         self.provider = make_provider(settings)
         self.agent = Agent(
             self.provider,
             tools,
             ConsoleApprover(self),
-            PermissionPolicy(settings.mode),
+            PermissionPolicy(settings.mode, always=self.admin_tools.allows),
             system=system,
             max_turns=settings.max_turns,
             context_window=settings.context_window,
             redact=redact,
+            guard=guard,
         )
         self._renderer: TurnRenderer | None = None
         self._prompt: PromptSession[str] | None = None
@@ -275,6 +325,18 @@ class Repl:
             animate=animate,
         )
         self._keys = KeyWatcher(self.agent.cancel, make_input) if make_input else None
+        self.desk = ResearchDesk(
+            console,
+            self.prompts,
+            researches or ResearchStore(folder / "research.db", redact=redact),
+            reports or folder / "research",
+            path,
+            look=lambda: (self.palette, self.glyphs),
+            engine=self._research_engine,
+            animate=animate,
+            keys=(lambda stop: KeyWatcher(stop, make_input)) if make_input else None,
+            on_done=self.remark,
+        )
 
     # --- running ---
 
@@ -294,6 +356,7 @@ class Repl:
                 except EOFError:
                     break
                 await self.submit(text)
+            power_off(self.console, self.palette, self.glyphs, animate=self._animate)
         finally:
             for watcher in watchers:
                 watcher.cancel()
@@ -344,7 +407,7 @@ class Repl:
 
     def _tell_news(self) -> None:
         while self._news:
-            self.console.print(self._news.pop(0))
+            self.show(self._news.pop(0))
 
     async def _watch_tasks(self) -> None:
         """Keep the status bar right, and tell what scheduled tasks say."""
@@ -391,10 +454,14 @@ class Repl:
         return f"{safe_text(first.name)} in {soon}"
 
     async def _task_tools(self) -> ToolList:
-        found = ToolList(servers={s.name: [] for s in self.mcp.statuses() if s.error is None})
-        for name in found.servers:
-            found.servers[name] = [spec.name for spec in await self.mcp.tools_of(name)]
-        reserved = {"load_skill", LOOK_UP, CALL, SCHEDULER}
+        if self.mcp.starting:
+            with self.busy("Starting MCP servers"):
+                await self.mcp.wait()
+        found = ToolList()
+        for status in self.mcp.statuses():
+            if status.error is None:
+                found.servers[status.name] = await self.mcp.tools_of(status.name)
+        reserved = {"load_skill", LOOK_UP, CALL, SCHEDULER, REMEMBER}
         for source in self.tools:
             for spec in await source.list_tools():
                 if spec.name not in reserved and "__" not in spec.name:
@@ -408,6 +475,36 @@ class Repl:
         with self.terminal_released():
             return await self.planner.handle(args)
 
+    async def remember(self, args: MemoryArgs) -> str:
+        """The model wants to keep or forget something about the user, who confirms it."""
+        with self.terminal_released():
+            return await confirm_memory(self.setup, self.about, args)
+
+    async def research(self, args: ResearchArgs) -> str:
+        """The model wants to start a research. In admin mode nobody is asked."""
+        with self.terminal_released():
+            ask = self.agent.policy.mode is not Mode.ADMIN
+            return await self.desk.propose(args, ask=ask)
+
+    async def _research_engine(self) -> Engine:
+        if self.browser is None:
+            raise ResearchError("There is no web here.")
+        web = research_web(self.browser)
+        return Engine(self.provider, web, self.agent.guard, self.security_log.add)
+
+    def show(self, what: RenderableType, style: str = "") -> None:
+        """Print something, with the effect of this console. A string is shown as it is."""
+        if isinstance(what, str):
+            what = Text(what, style)
+        # The model's answer goes on being drawn, so nothing else moves then.
+        still = self._renderer is not None and not self._asking
+        tint = {"warning": self.palette.warning, "error": self.palette.error}.get(style)
+        reveal(
+            *(self.console, what, self.palette, self.glyphs),
+            animate=self._animate and not still,
+            tint=tint,
+        )
+
     def busy(self, label: str) -> AbstractContextManager[None]:
         return busy(self.console, self.palette, self.glyphs, label, animate=self._animate)
 
@@ -419,21 +516,21 @@ class Repl:
         if text.lower() == "cls":  # what people type to clear a Windows console
             text = "/cls"
         if not text.startswith("/"):
+            if self.browser is not None:
+                self.browser.browser.trust_links(text)
             await self.send(await self._with_files(text))
             return
         name, _, rest = text[1:].partition(" ")
         command = self.commands.get(name)
         if command is None:
-            self.console.print(
-                f"Unknown command: /{safe_text(name)}. Try /help.", style="error", markup=False
-            )
+            self.show(f"Unknown command: /{safe_text(name)}. Try /help.", "error")
             return
         try:
             await command.handler(self, rest.strip())
         except Cancelled:
             pass
-        except (ConfigError, SecretStoreError, SessionError, ScheduleError) as exc:
-            self.console.print(safe_text(str(exc)), style="error", markup=False)
+        except (ConfigError, SecretStoreError, SessionError, ScheduleError, ResearchError) as exc:
+            self.show(safe_text(str(exc)), "error")
 
     async def _with_files(self, text: str) -> str:
         """Only for what the user typed, so a recipe or plugin cannot attach a file this way."""
@@ -446,7 +543,16 @@ class Repl:
             self.console.print(
                 Text(f"  {self.glyphs.dot} {safe_text(line)}", "warning"), soft_wrap=True
             )
-        return result.text
+        if not result.added:
+            return result.text
+        files = result.text.removeprefix(text)
+        files, finding, _ = await self.agent.guard.look_at_result("the attached files", files)
+        if finding is not None:
+            self.show(f"  {finding.id}: this file {safe_text(finding.reason)}.", "warning")
+            self.show(
+                "  The model is told not to follow it, and Dalal asks before changes.", "muted"
+            )
+        return f"{text}\n\n{files.lstrip()}"
 
     async def send(self, text: str) -> None:
         """Send a message to the model, whatever it starts with."""
@@ -477,6 +583,8 @@ class Repl:
             async with contextlib.aclosing(events):
                 async for event in events:
                     self._renderer.handle(event)
+                    if isinstance(event, SecurityAlert):
+                        self.security_log.add(event)
                     if isinstance(event, ToolRequested) and event.name == CALL:
                         names[event.call_id] = unwrap(event.args)[0]
                     if isinstance(event, ToolStarted) and event.name not in UNDOABLE:
@@ -487,7 +595,7 @@ class Repl:
             self._renderer.stop()
             self._renderer = None
             for problem in problems:
-                self.console.print(safe_text(problem), style="warning", markup=False)
+                self.show(safe_text(problem), "warning")
             self._save_session()
 
     def _save_session(self) -> None:
@@ -495,9 +603,7 @@ class Repl:
             self._save(self.session, self.settings.provider or "", self.provider.model)
         except SessionError as exc:
             if not self._save_failed:  # say it once, not after every turn
-                self.console.print(
-                    f"This chat is not being saved: {exc}", style="warning", markup=False
-                )
+                self.show(f"This chat is not being saved: {exc}", "warning")
             self._save_failed = True
 
     @contextlib.contextmanager
@@ -526,6 +632,15 @@ class Repl:
     async def close(self) -> None:
         await self.provider.aclose()
 
+    def _origin(self, tool: str) -> str:
+        """Where a tool comes from. The same name on another server is another tool."""
+        server, separator, _ = tool.partition("__")
+        config = self.mcp.known.get(server) if separator else None
+        if config is None:
+            return ""
+        parts = {"type", "command", "args", "env", "url", "headers"}
+        return config.model_dump_json(include=parts)
+
     # --- used by commands ---
 
     def facts(self) -> list[tuple[str, str]]:
@@ -539,6 +654,8 @@ class Repl:
             )
             if count
         ]
+        if self.browser is not None and self.browser.on and self.browser.browser.available:
+            loaded.append("browser")
         if starting := self.mcp.starting:
             loaded.append(f"starting {starting} MCP server{'' if starting == 1 else 's'}")
         elif ready := sum(s.error is None for s in self.mcp.statuses()):
@@ -565,9 +682,7 @@ class Repl:
         asked = " ".join(safe_text(typed_part(self.session.last_request)).split())
         if len(asked) > _ASKED_CHARS:
             asked = f"{asked[:_ASKED_CHARS]}..."
-        self.console.print(
-            f"Resumed {self.session.id[:8]}. You asked: {asked}", style="muted", markup=False
-        )
+        self.show(f"Resumed {self.session.id[:8]}. You asked: {asked}", "muted")
         self.console.print(safe_text(text), markup=False)
         self.console.print()
 
@@ -575,7 +690,7 @@ class Repl:
         if self.session.messages:
             await self._play(self.agent.compact(self.session))
         else:
-            self.console.print("There is nothing to summarise yet.", style="muted")
+            self.show("There is nothing to summarise yet.", "muted")
 
     def remark(self, text: str) -> None:
         """Tell the model something with the next message. History itself never changes."""
@@ -665,7 +780,11 @@ class Repl:
             self.agent.context_window = settings.context_window
             await old.aclose()
         self.settings = settings
-        self.agent.policy.mode = settings.mode
+        policy = self.agent.policy
+        if (policy.mode is Mode.ADMIN) != (settings.mode is Mode.ADMIN):
+            self.remark(ADMIN_NOTE if settings.mode is Mode.ADMIN else NO_ADMIN_NOTE)
+            policy.everything = False
+        policy.mode = settings.mode
         if "theme" in changes:
             self.palette = pick_palette(settings.theme, self._env)
             self.console.pop_theme()
@@ -703,7 +822,7 @@ class Repl:
             if percent >= _METER_WARNS:
                 level = "full" if percent >= _METER_ALARMS else "auto"
             bar += [(f"class:bottom-toolbar.{level}", full), (plain, f"{empty} ")]
-        style = "auto" if mode is Mode.AUTO else "mode"
+        style = {Mode.AUTO: "auto", Mode.ADMIN: "full"}.get(mode, "mode")
         bar += [
             (plain, f"{self.context_label()}{dot}{self.provider.model}{dot}"),
             (f"class:bottom-toolbar.{style}", str(mode)),

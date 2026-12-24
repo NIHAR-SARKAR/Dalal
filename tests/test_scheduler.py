@@ -25,14 +25,16 @@ from dalal.cli.prompts import Cancelled
 from dalal.cli.schedule_view import board, saved_line
 from dalal.cli.scheduled import run_task
 from dalal.cli.theme import ASCII, DARK, UNICODE
-from dalal.core.ports import Decision, Preview, Risk, ToolCheck, ToolRequest, ToolSpec
+from dalal.core.ports import Decision, Preview, Risk, ToolCheck, ToolRequest, ToolResult, ToolSpec
 from dalal.mcp.lookup import CALL
+from dalal.research.tool import research_spec
 from dalal.scheduler.permission import Chosen
 from dalal.scheduler.runner import Process, Runner, command, launch
-from dalal.scheduler.store import GRACE, TIME_LIMIT, Run, ScheduleError, Task, TaskStore
+from dalal.scheduler.store import GRACE, TIME_LIMIT, Call, Run, ScheduleError, Task, TaskStore
 from dalal.scheduler.tool import SchedulerArgs, SchedulerTools
 from dalal.scheduler.when import Every, Once, read_when
 from dalal.storage import config as cfg
+from tests import mcp_server
 from tests.fakes import FakeTools, ScriptedPrompts, call, reply
 from tests.test_cli_app import home, model  # noqa: F401  (fixtures)
 from tests.test_cli_render import make_console, output
@@ -60,6 +62,10 @@ def test_saving_and_finding(store: TaskStore, tmp_path: Path) -> None:
     assert store.list() == [] and not (tmp_path / "schedule.db").exists()
     ping = store.save(task(request="use s3cret"), NOW)
     mail = store.save(task("morning mail", "every day at 9"), NOW)
+    secret = {"tool": "x", "inputs": {"a": ["s3cret", {"b": "s3cret", "c": 1}]}}
+    kept = store.save(ping.model_copy(update={"calls": (Call.model_validate(secret),)}), NOW)
+    assert kept.calls[0].inputs == {"a": ["[redacted]", {"b": "[redacted]", "c": 1}]}
+    ping = store.save(ping, NOW)
     assert ping.next_run == NOW + 1800 and ping.request == "use [redacted]"
     assert [t.name for t in store.list()] == ["ping", "morning mail"]
     assert (
@@ -254,7 +260,17 @@ class Desk(Bench):
     async def tools(self) -> ToolList:
         names = ("read_file", "list_dir", "search", "shell")
         single = [ToolSpec(n, n, {}, Risk.READ) for n in names]
-        return ToolList(single, {"mail": ["mail__read", "mail__send"], "down": []})
+        search = {
+            "properties": {
+                "query": {"type": "string", "description": "What to look for."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 9, "default": 5},
+            },
+            "required": ["query"],
+        }
+        single.append(ToolSpec("web_search", "Search the web", search, Risk.READ))
+        single.append(research_spec())
+        mail = [ToolSpec(f"mail__{n}", n, SEND, Risk.EXECUTE) for n in ("read", "send")]
+        return ToolList(single, {"mail": mail, "down": []})
 
     async def type(self, text: str) -> str:
         before = len(output(self.console))
@@ -263,7 +279,60 @@ class Desk(Bench):
         return output(self.console)[before:]
 
 
+SEND = {
+    "properties": {
+        "to": {"type": "array", "items": {"type": "string"}},
+        "text": {"type": "string"},
+        "urgent": {"type": "boolean"},
+    },
+    "required": ["to", "text"],
+}
 READING = ("read_file", "list_dir", "search")
+
+
+async def test_a_tool_that_sends_mail_is_found(store: TaskStore) -> None:
+    desk = Desk(store)
+    for request in ("search for tea and email me a summary", "send the list by email"):
+        assert "mail__send" in await desk.planner._suggest(request)
+    assert "mail__send" not in await desk.planner._suggest("summarise what arrived")
+    wanted = task(request="read the news and mail me a summary", tools=("read_file",))
+    assert any("no tool for that" in d for d in await desk.planner._doubts(wanted))
+    for tools in (("mail__send",), ("mail__*",), ("down__*",)):  # what "down" can do is unknown
+        fine = wanted.model_copy(update={"tools": tools})
+        assert not any("no tool for that" in d for d in await desk.planner._doubts(fine))
+
+
+async def test_a_research_is_offered_like_other_tools(store: TaskStore) -> None:
+    desk = Desk(store, ["research"], "y")
+    for words, wanted in {"research solar energy": True, "read my research.md": False}.items():
+        assert ("research" in await desk.planner._suggest(words)) is wanted
+    text = await desk.type("add every monday at 9 research news about solar energy")
+    (saved,) = store.list()
+    assert "research" in saved.tools and "about 20,000 tokens" in text
+    desk = Desk(
+        store,
+        "Run a tool",
+        "Dalal",
+        "research",
+        "Heat pumps",
+        ["rounds"],
+        "2",
+        "Show me the result",
+    )
+    desk.prompts.answers += ["Every day", "9:00", "y"]
+    await desk.type("add")
+    new = next(t for t in store.list() if t.calls)
+    assert new.calls[0].inputs == {"topic": "Heat pumps", "rounds": 2}
+    # A model that forgets the tool in a chat is helped.
+    desk = Desk(store, "y")
+    await draft(
+        desk,
+        action="add",
+        request="research batteries",
+        when="every day at 8",
+        tools=["web_search"],
+    )
+    assert store.find("batteries").tools == ("web_search", "research")
 
 
 async def test_add_from_one_line(store: TaskStore) -> None:
@@ -281,7 +350,11 @@ async def test_add_from_one_line(store: TaskStore) -> None:
 @pytest.mark.parametrize(
     ("typed", "answers", "plan"),
     [
-        ("add", ["look", "Once", "Tomorrow", "9"], "Fri 25 Dec 2026 09:00"),
+        (
+            "add",
+            ["Something you describe", "look", "Once", "Tomorrow", "9"],
+            "Fri 25 Dec 2026 09:00",
+        ),
         ("add look", ["Once", "2027-03-31", "6pm"], "Wed 31 Mar 2027 18:00"),
         ("add look", ["Every day", "rubbish", "8:15"], "every day at 08:15"),
         ("add look", ["w", ["monday", "friday"], "noon"], "every Mon, Fri at 12:00"),
@@ -303,6 +376,61 @@ async def test_what_is_missing_is_asked_for(
     assert len(store.list()) == 1 and store.list()[0].request == "look"
 
 
+async def test_a_tool_with_inputs_that_the_user_fills_in(store: TaskStore) -> None:
+    desk = Desk(
+        store,
+        *("Run a tool", "Dalal", "web_search", "solar news", ["count"], "20", "3"),
+        *("Run another tool", "mail", "send", "a@example.com, b@example.com", "Hi", ["urgent"]),
+        *("Yes", "Show me the result", "Every day", "9", "y"),
+    )
+    shown = await desk.type("add")
+    (saved,) = store.list()
+    assert saved.request == "" and saved.tools == () and saved.name == "web-search-solar"
+    search, mail = saved.calls
+    assert (search.tool, search.inputs) == ("web_search", {"query": "solar news", "count": 3})
+    assert mail.inputs == {"to": ["a@example.com", "b@example.com"], "text": "Hi", "urgent": True}
+    assert desk.prompts.refused == ["It must be at most 9."]
+    assert [
+        "read_file",
+        "list_dir",
+        "search",
+        "shell",
+        "web_search",
+        "research",
+    ] in desk.prompts.offered
+    assert "query: solar news" in shown and "without the model" in shown
+    assert "down is not running" in shown and "without asking you" in shown
+    assert "web_search query: solar news, count: 3, then mail__send" in saved.summary
+
+
+async def test_changing_the_inputs_and_adding_the_model(store: TaskStore) -> None:
+    once = {"tool": "web_search", "inputs": {"query": "tea"}}
+    store.save(task("tea", "every day at 9", request="", calls=[once]), NOW)
+    answers = [
+        *("Change its tool runs", "web_search", "green tea", []),
+        *("Give the result to the model", "email it to me", ["mail__send"]),
+        *("Change its tool runs", "web_search", "Change its inputs", "", ["count"], "2"),
+        *("Change its tool runs", "Add another", "Dalal", "list_dir"),
+        *("Change its tool runs", "list_dir", "Remove it", "y"),
+    ]
+    shown = await Desk(store, *answers).type("update tea")
+    (saved,) = store.list()
+    assert [c.inputs for c in saved.calls] == [{"query": "green tea", "count": 2}]
+    assert (saved.request, saved.tools) == ("email it to me", ("mail__send",))
+    assert "list_dir needs no inputs" in shown and "works out their inputs" in shown
+
+
+async def test_doubts_about_inputs(store: TaskStore) -> None:
+    calls = [
+        {"tool": "mail__send", "inputs": {"text": "x"}},
+        {"tool": "read_file", "inputs": {"path": "../secret.txt"}},
+        {"tool": "gone__x", "inputs": {}},
+    ]
+    doubts = " ".join(await Desk(store).planner._doubts(task(calls=calls, request="")))
+    assert "mail__send also needs: to." in doubts and "gone__x" in doubts
+    assert "secret.txt is outside the folder" in doubts
+
+
 async def test_names_come_from_the_request(store: TaskStore) -> None:
     for request, name in (
         (r"list D:\PUBLIC\app\releases with the server", "list-releases-with"),
@@ -317,7 +445,7 @@ async def test_names_come_from_the_request(store: TaskStore) -> None:
 async def test_changing_a_draft(store: TaskStore) -> None:
     answers = [
         "Change when", "Every day", "9", "Change what it does", "sing", "Change its name", "song",
-        "Change its tools", ["mail?"], ["mail__send"], "Change when", Cancelled, "y",
+        "Change its tools", ["send"], "Change when", Cancelled, "y",
     ]  # fmt: skip
     await Desk(store, [], *answers).type("add in 5 minutes look")
     (saved,) = store.list()
@@ -473,6 +601,89 @@ async def test_a_run_uses_only_its_tools(
     asked = provider.requests[0][0].text
     assert asked.startswith("look\n\n") and 'scheduled task "job"' in asked
     assert startup.session_store().load(run.chat)[1].folder == str(home)
+
+
+async def test_fixed_calls_run_without_the_model(
+    home: Path,  # noqa: F811
+    model: Callable[..., ReplProvider],  # noqa: F811
+) -> None:
+    (home / "a.txt").write_text("hello")
+    provider = model()
+    calls = [{"tool": "read_file", "inputs": {"path": "a.txt"}}]
+    store, run_id = due(request="", calls=calls)
+    assert await run_task(store, run_id) == "done"
+    run, _ = store.run(run_id)
+    assert "hello" in run.result and run.chat == "" and provider.requests == []
+
+    store.remove(store.list()[0].id)
+    outside = [*calls, {"tool": "read_file", "inputs": {"path": "../x.txt"}}]
+    store, run_id = due(calls=outside[1:])
+    assert await run_task(store, run_id) == "failed"
+    assert "outside its folder" in store.run(run_id)[0].result
+    assert provider.requests == []  # there is nothing that the model could work with
+
+
+class Uneven:
+    """A tool that raises, one that reports its problem as data, and one that works."""
+
+    async def list_tools(self) -> list[ToolSpec]:
+        return [ToolSpec(name, "", {}, Risk.READ) for name in ("breaks", "says", "works")]
+
+    async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
+        return ToolCheck(Risk.READ, Preview(name), name)
+
+    async def call(self, name: str, args: dict[str, Any], **_: Any) -> ToolResult:
+        if name == "breaks":
+            raise OSError("no route")
+        error = "credentials error" if name == "says" else None
+        return ToolResult(json.dumps({"messages": [name], "error": error}))
+
+
+@pytest.mark.parametrize("words", ["look", ""])
+async def test_a_tool_that_fails_does_not_stop_the_others(
+    home: Path,  # noqa: F811
+    model: Callable[..., ReplProvider],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+) -> None:
+    # The model says that nothing else ran, as a real one did.
+    provider = model(reply("Nothing more was run."))
+    monkeypatch.setattr("dalal.cli.startup.PluginTools", lambda _: Uneven())
+    names = ("breaks", "gone__x", "says", "works")
+    store, run_id = due(request=words, calls=[{"tool": n} for n in names])
+    assert await run_task(store, run_id) == "failed"  # it must not look as if all was well
+    result = store.run(run_id)[0].result
+    for line in (
+        "- breaks: failed. no route",
+        "- gone__x: failed. There is no such tool now",
+        "- says: failed. credentials error",
+        "- works: done",
+    ):
+        assert line in result
+    if words:
+        asked = provider.requests[0][0].text
+        assert "these 4 tools have run already" in asked
+        assert "### Tool 3: says (failed)" in asked and "### Tool 4: works (worked)" in asked
+        assert "Nothing more was run." in result
+    else:
+        assert '"works"' in result and provider.requests == []
+
+
+async def test_the_model_gets_the_results_of_fixed_calls(
+    home: Path,  # noqa: F811
+    model: Callable[..., ReplProvider],  # noqa: F811
+) -> None:
+    script = str(Path(mcp_server.__file__))
+    server = {"type": "stdio", "command": sys.executable, "args": [script, "stdio"]}
+    server["tool_details"] = "on_demand"  # then the model does not see the tool by its name
+    cfg.save_user_config(startup.config_path(), {"extensions": {"calc": server}})
+    provider = model(reply("", call("calc__add", a=1, b=1)), reply("It is 42."))
+    store, run_id = due(calls=[{"tool": "calc__add", "inputs": {"a": 20, "b": 22}}])
+    assert await run_task(store, run_id) == "done"
+    assert store.run(run_id)[0].result.startswith("It is 42.")
+    asked = provider.requests[0][0].text
+    assert asked.startswith("look\n\n") and "### Tool 1: calc__add (worked)\n42" in asked
+    assert provider.tools_seen[0] == []  # a fixed call does not allow the model to use the tool
 
 
 async def test_a_run_that_fails_says_why(

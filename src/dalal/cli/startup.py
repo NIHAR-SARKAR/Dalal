@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,22 +16,37 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from dalal.browser.search import KEY_NAME as SEARCH_KEY
+from dalal.browser.session import Browser
+from dalal.browser.tools import BrowserTools
 from dalal.cli.commands.chat import builtin_commands
 from dalal.cli.prompts import Choice, Prompts, confirm
 from dalal.cli.render import safe_text
 from dalal.cli.theme import pick_palette
-from dalal.core.context import Session, build_system_prompt
+from dalal.core.context import (
+    ADMIN_NOTE,
+    MEMORY_NOTE,
+    STRANGER_NOTE,
+    Session,
+    build_system_prompt,
+)
+from dalal.core.guard import Guard
+from dalal.core.permissions import Mode
 from dalal.core.ports import ToolSource
 from dalal.mcp.manager import McpManager
 from dalal.plugins.loader import Plugins, load_plugins
 from dalal.plugins.tools import PluginTools
 from dalal.providers import ModelProvider, create_provider
 from dalal.recipes import RecipeFile, find_recipes
+from dalal.research.store import ResearchStore
 from dalal.scheduler.store import TaskStore
+from dalal.security.classifier import HttpClassifier
+from dalal.security.log import SecurityLog
 from dalal.skills.loader import Skill, find_skills, user_folders
 from dalal.skills.tool import SkillTools
 from dalal.storage import config as cfg
-from dalal.storage.keyfile import KeyFile, key_file_path
+from dalal.storage.about import About, AboutError, workspace_folder
+from dalal.storage.keyfile import KeyFile, browser_folder, key_file_path
 from dalal.storage.project import Project, read_project, read_user_context
 from dalal.storage.secrets import (
     KeyringStore,
@@ -66,6 +81,45 @@ def session_store(redact: Callable[[str], str] = lambda text: text) -> SessionSt
     return SessionStore(cfg.user_data_dir() / "sessions.db", redact=redact)
 
 
+def research_store(redact: Callable[[str], str] | None = None) -> ResearchStore:
+    return ResearchStore(cfg.user_data_dir() / "research.db", redact=redact or Redactor())
+
+
+def reports_folder() -> Path:
+    """Next to the files about the user, where reports are easy to find."""
+    return workspace_folder().with_name("research")
+
+
+def security_log(redact: Callable[[str], str] = lambda text: text) -> SecurityLog:
+    return SecurityLog(cfg.user_data_dir() / "security.log", redact)
+
+
+def set_guard(guard: Guard, saved: cfg.SecuritySettings) -> Guard:
+    """Make the check follow the settings, also in the middle of a chat."""
+    guard.enabled, guard.threshold = saved.enabled, saved.threshold
+    variable = saved.classifier_key_env
+    guard.classifier = (
+        HttpClassifier(saved.classifier_url, lambda: os.environ.get(variable, ""))
+        if saved.classifier_url
+        else None
+    )
+    return guard
+
+
+def browser_tools(
+    *, hidden: bool = False, unattended: bool = False, hidden_env: Collection[str] = ()
+) -> BrowserTools:
+    """The browser as the user set it up. Nothing starts before it is needed."""
+    saved = cfg.read_browser(config_path())
+    browser = Browser(
+        browser_folder(),
+        visible=saved.visible and not hidden,
+        search_url=saved.search_url,
+        hidden_env=hidden_env,
+    )
+    return BrowserTools(browser, on=saved.enabled, unattended=unattended)
+
+
 def make_console(theme: str = "auto", *, stderr: bool = False) -> Console:
     return Console(theme=pick_palette(theme, os.environ).rich(), highlight=False, stderr=stderr)
 
@@ -81,7 +135,12 @@ def warn(console: Console, message: str) -> None:
 
 def merge_settings(project: Mapping[str, Any], flags: Mapping[str, Any]) -> cfg.Settings:
     given = {k: v for k, v in flags.items() if v is not None}
-    return cfg.merge(cfg.read_config(config_path()), project, cfg.env_config(os.environ), given)
+    saved = (cfg.read_config(config_path()), project, cfg.env_config(os.environ))
+    if any(layer.get("mode") == Mode.ADMIN for layer in saved):
+        raise cfg.ConfigError(
+            "Admin mode cannot be a setting, so that no file turns it on. Use `dalal --admin`."
+        )
+    return cfg.merge(*saved, given)
 
 
 def project_trust() -> cfg.TrustStore:
@@ -226,6 +285,12 @@ _LOCAL = {"localhost", "127.0.0.1", "::1"}
 """Servers here seldom need a key, so nobody is asked to open a keyring for them."""
 
 
+_NO_BROWSER = (
+    "You can search the web but not open pages. If you need to, tell the user that /browser sets "
+    "it up."
+)
+
+
 @dataclass
 class Runtime:
     """What a chat or a headless run works with."""
@@ -244,6 +309,16 @@ class Runtime:
     """Finds the key too, and raises ConfigError if there is none."""
     project_config: Mapping[str, Any]
     undo: UndoLog
+    about: About
+    browser: BrowserTools
+    guard: Guard
+    security_log: SecurityLog
+
+    async def close(self) -> None:
+        try:
+            await self.browser.browser.close()
+        finally:
+            await self.mcp.close()
 
     def save(self, session: Session, provider: str, model: str) -> None:
         info = SessionInfo(session.id, str(self.folder), provider, model)
@@ -263,10 +338,12 @@ async def prepare(
     ask_key: Callable[[cfg.Settings], Awaitable[None]] | None = None,
     unlock: Callable[[cfg.Settings], Awaitable[None]] | None = None,
     wants_server: Callable[[str], bool] = lambda name: True,
+    unattended: bool = False,
 ) -> Runtime:
     """With `background`, MCP servers go on starting after this returns.
 
     `ask_key` asks for a missing key and puts it in `keys`. `unlock` opens the system's keyring.
+    `unattended` is for a scheduled task, where nobody can answer.
     """
     store = keys or saved_keys()
     folder = Path.cwd().resolve()
@@ -284,7 +361,8 @@ async def prepare(
     with contextlib.suppress(SecretStoreError):  # told below, if a key from it is needed
         for secret in KeyFile(key_file_path()).read().values():
             redact.add(secret)
-    hidden: set[str] = set()
+    redact.add(os.environ.get(SEARCH_KEY))
+    hidden = {SEARCH_KEY}
     for profile in cfg.read_profiles(config_path()).values():
         hidden |= secret_env_names(profile)
 
@@ -337,12 +415,29 @@ async def prepare(
     for problem in problems + more:
         warn(console, problem)
     on_recipes(recipes)  # before servers start, so that a mistake shows at once
+    about = About(workspace_folder(), redact)
+    try:
+        wishes, known = about.instructions(), about.known()
+        for name in about.too_long():
+            warn(console, f"{about.path(name)} is long, so the model gets only a part of it.")
+    except AboutError as exc:
+        warn(console, str(exc))
+        wishes, known = [], ""
+    nobody = unattended or (ask is None and settings.mode is not Mode.AUTO)
+    web = browser_tools(hidden=ask is None, unattended=nobody, hidden_env=hidden)
+    notes = [_NO_BROWSER] if web.on and not web.browser.available else []
+    if ask is not None:  # only a chat has the remember tool
+        notes += [MEMORY_NOTE] if known else [MEMORY_NOTE, STRANGER_NOTE]
+    if settings.mode is Mode.ADMIN:
+        notes.append(ADMIN_NOTE)
     system = build_system_prompt(
         folder=folder,
         system=platform.system(),
         shell=Path(find_shell()).stem,
-        instructions=[*read_user_context(cfg.user_config_dir()), *project.context],
+        instructions=[*wishes, *read_user_context(cfg.user_config_dir()), *project.context],
         skills=[(s.name, s.description) for s in skills],
+        about_user=known,
+        notes=notes,
     )
 
     from_project = set(project.config.get("extensions") or {})
@@ -367,7 +462,7 @@ async def prepare(
         settings=settings,
         folder=folder,
         system=system,
-        tools=[builtin, SkillTools(skills), PluginTools(plugins.tools), mcp.tools()],
+        tools=[builtin, SkillTools(skills), web, PluginTools(plugins.tools), mcp.tools()],
         skills=skills,
         recipes=recipes,
         plugins=plugins,
@@ -377,6 +472,10 @@ async def prepare(
         make_provider=make_provider,
         project_config=project.config,
         undo=undo,
+        about=about,
+        browser=web,
+        guard=set_guard(Guard(), cfg.read_security(config_path())),
+        security_log=security_log(redact),
     )
 
 

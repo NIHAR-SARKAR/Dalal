@@ -15,6 +15,8 @@ import yaml
 from dalal.storage import config as cfg
 
 NAME = "secrets.yaml"
+SIGN_INS = "sign-ins.json"
+"""Cookies of the browser. Whoever has them is signed in, so this file is as private as a key."""
 _HEADER = "# API keys for Dalal, not encrypted. Do not share this file.\n"
 
 
@@ -26,13 +28,20 @@ def key_file_path() -> Path:
     return cfg.user_config_dir() / NAME
 
 
+def browser_folder() -> Path:
+    return cfg.user_data_dir() / "browser"
+
+
 def is_key_file(path: Path) -> bool:
-    """Also true for another spelling of its name, or a hard link to it."""
-    own = key_file_path()
+    """Whether it holds keys or sign-ins, also under another spelling or by a hard link."""
+    return any(_is_same(path, own) for own in (key_file_path(), browser_folder() / SIGN_INS))
+
+
+def _is_same(path: Path, own: Path) -> bool:
     try:
         return path.samefile(own)
     except OSError:  # one of them does not exist
-        return path == own.parent.resolve() / NAME
+        return path == own.parent.resolve() / own.name
 
 
 class KeyFile:
