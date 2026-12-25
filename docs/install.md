@@ -26,6 +26,16 @@ because Android does not allow hard links and Termux can only imitate them. The 
 If `dalal` is not found afterwards, run `export PATH="$HOME/.local/bin:$PATH"`, and add that line to
 `~/.bashrc` or `~/.zshrc`. Tasks and chats stop when Android closes Termux.
 
+### Chat apps
+The program has no chat apps. To use Dalal from Telegram, Discord, WhatsApp, LINE or IRC, install it with
+[uv](https://docs.astral.sh/uv/) and the packages of your app:
+
+```
+uv tool install --force "dalal-agent[telegram] @ git+https://github.com/NIHAR-SARKAR/Dalal"
+```
+
+`connect-all` instead of `telegram` takes all of them. More in the guide to [Dalal Connect](connect/overview.md).
+
 ### Update and remove
 To update, run the same install command again. Your settings, keys, chats and tasks stay.
 

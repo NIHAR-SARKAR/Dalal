@@ -147,6 +147,21 @@ MEMORY_NOTE = (
     "remember with mcp_tools and use it, never a file. If they did not say what to save, do not "
     "ask in words: call it with action 'ask', and the program asks them. 'My info' may be misspelt."
 )
+SCHEDULER_NOTE = (
+    "Dalal has a scheduler of its own. Scheduled tasks, scheduler jobs, my tasks and reminders "
+    "mean that one: use the tool scheduler at once (look it up with mcp_tools; its action list "
+    "shows them), and do not ask which scheduler is meant. Use cron, the Windows Task Scheduler "
+    "or others only if the user names them."
+)
+OFF_NOTE = (
+    "The user turned off these tools of yours in the settings: {tools}. If a request needs one, do "
+    "not ask what they mean or look for another way: say that it is turned off, and that "
+    "/settings, tab Tools, turns it on."
+)
+SCHEDULER_OFF_NOTE = (
+    "Scheduled tasks, scheduler jobs and reminders mean Dalal's own scheduler, which is one of "
+    "these. The command /scheduler still works without you."
+)
 STRANGER_NOTE = (
     "Nothing is saved about this user yet. If they ask who they are or what you know about them, "
     "use remember in the same way, with action 'ask', so that they can tell you."

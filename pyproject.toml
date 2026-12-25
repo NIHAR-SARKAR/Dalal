@@ -1,6 +1,6 @@
 [project]
 name = "dalal-agent"
-version = "0.7.0"
+version = "0.8.0"
 description = "Dalal(agent): a console AI agent and MCP client"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,16 @@ dependencies = [
     "playwright>=1.66,<2",
 ]
 
+# Dalal Connect: chat apps. Each is only needed for the app it names.
+[project.optional-dependencies]
+connect = ["fastapi>=0.130,<1", "uvicorn>=0.40,<1"]
+telegram = ["python-telegram-bot>=22.5,<23"]
+discord = ["discord.py>=2.6,<3"]
+whatsapp = ["dalal-agent[connect]"]
+line = ["dalal-agent[connect]"]
+irc = ["pydle[sasl]>=1.2,<2", "truststore>=0.10,<1"]
+connect-all = ["dalal-agent[connect,telegram,discord,irc]"]
+
 [project.urls]
 Repository = "https://github.com/NIHAR-SARKAR/Dalal"
 
@@ -28,6 +38,7 @@ dalal = "dalal.cli.app:main"
 
 [dependency-groups]
 dev = [
+    "dalal-agent[connect-all]",
     "import-linter>=2.18",
     "mypy>=2.5",
     "pytest>=8",
@@ -55,6 +66,11 @@ strict = true
 python_version = "3.11"
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = "pydle.*"  # it has no type hints
+ignore_missing_imports = true
+follow_imports = "skip"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
@@ -79,7 +95,7 @@ source_modules = ["dalal.core"]
 forbidden_modules = [
     "dalal.cli", "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
     "dalal.plugins", "dalal.recipes", "dalal.scheduler", "dalal.browser", "dalal.security",
-    "dalal.research",
+    "dalal.research", "dalal.connect",
     "rich", "prompt_toolkit", "typer", "anthropic", "openai", "mcp", "playwright",
 ]
 
@@ -89,6 +105,6 @@ type = "forbidden"
 source_modules = [
     "dalal.providers", "dalal.tools", "dalal.storage", "dalal.skills", "dalal.mcp",
     "dalal.plugins", "dalal.recipes", "dalal.scheduler", "dalal.browser", "dalal.security",
-    "dalal.research",
+    "dalal.research", "dalal.connect",
 ]
 forbidden_modules = ["dalal.cli", "rich", "prompt_toolkit", "typer"]

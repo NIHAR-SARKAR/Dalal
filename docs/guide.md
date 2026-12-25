@@ -29,7 +29,7 @@ In the chat, type `/` for commands:
 
 | Command | What it does |
 | --- | --- |
-| `/configure` | all settings in four tabs, see [Set it up](models.md#set-it-up) |
+| `/configure` or `/settings` | all settings in five tabs, see [Set it up](models.md#set-it-up) |
 | `/profile` | what Dalal knows about you, and how it talks, see [About you](profile.md) |
 | `/security` | the check for attacks and dangerous commands, see [Security check](security.md) |
 | `/browser` | sets up web pages, signs in, searches, see [Search and browser](browser.md) |
@@ -81,7 +81,7 @@ and then "Send tool details every time". Turning off servers you do not need hel
 The tab Tools of `/configure` shows about how many tokens go with every request, and how many each tool adds. The number
 changes while you turn things on and off, so you see what it saves before you save it.
 
-`/tokens low` shortens the descriptions of the other tools as well, which suits questions and small tasks. The model
+`/tokens low`, or Token use in the tab Chat of `/configure`, shortens the descriptions of the other tools as well, which suits questions and small tasks. The model
 then gets less advice, so go back to `/tokens normal` if it makes mistakes. Your permissions stay the same.
 
 **Turn off tools you do not want.** The tab Tools of `/configure` has a switch for each built-in tool, and one for all

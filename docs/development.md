@@ -13,7 +13,8 @@ uv run lint-imports
 
 Tests make no real API calls. They run on Windows, Linux (x64 and ARM) and macOS for every push to GitHub. Those
 of the browser use a local website, and are skipped where there is no browser. By hand, Dalal was used with a model on Azure and with several MCP servers, on Windows. Not tested: live model
-servers of the other providers, the chat in a macOS terminal, a real phone or Raspberry Pi (the settings were only seen in a Windows console with 42 columns), web pages on
+servers of the other providers, the chat in a macOS terminal, a real phone or Raspberry Pi (the settings were only seen in a Windows console with 42 columns), Dalal Connect with a real account of Telegram, Discord, WhatsApp, LINE or IRC
+(its tests use the real libraries with small servers on this computer), web pages on
 macOS and on ARM, a search with a key of Exa, mail through a real mail server, a real
 `brew install` or `winget install`, a research with other models or with more than 3 rounds, and scheduled tasks over several days or while a computer sleeps.
 

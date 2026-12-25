@@ -1,4 +1,4 @@
-"""`/configure` and `dalal configure`: every setting, in four tabs.
+"""`/configure` and `dalal configure`: every setting, in tabs.
 
 The user changes what they like, and it is saved together when they leave. Rows that need more
 than a switch ask their questions as before, and come back here.
@@ -30,6 +30,7 @@ from dalal.cli.commands.configure import (
     choose_model,
     saved_models,
 )
+from dalal.cli.commands.connectors import ACTIVE, connectors_tab, use_connector
 from dalal.cli.commands.costs import prompt_tokens, tokens, tool_costs
 from dalal.cli.commands.research import ask_defaults, saved_plan
 from dalal.cli.commands.security import LEVELS, confirm_off, save_security
@@ -47,6 +48,7 @@ from dalal.cli.commands.setup import Setup
 from dalal.cli.panel import OFF, ON, SWITCH, Group, Meter, Panel, Row, Tab
 from dalal.cli.prompts import Cancelled, Choice
 from dalal.cli.theme import Palette, pick_palette
+from dalal.connect.models import ConnectError
 from dalal.core.permissions import MODE_HELP, Mode
 from dalal.mcp.lookup import size
 from dalal.mcp.manager import on_demand
@@ -93,6 +95,8 @@ SETS: Mapping[str, tuple[str, Mapping[str, tuple[ToolName, ...]]]] = {
 }
 """The built-in tools as people think of them."""
 _TOOL, _SERVER = "tool:", "server:"
+_LEVEL = "tokens"
+"""The row in the tab Chat that the bar in the tab Tools depends on."""
 _STEPS = (20, 40, 60, 100)
 _COLOURS = {
     "auto": "Guessed from the terminal",
@@ -131,7 +135,7 @@ async def configure(
                 return
         except Cancelled:
             pass
-        except (ConfigError, SecretStoreError, AboutError, BrowserError) as exc:
+        except (ConfigError, SecretStoreError, AboutError, BrowserError, ConnectError) as exc:
             setup.note(str(exc), "error", setup.glyphs.cross)
         panel.show(*await screen.tabs())
 
@@ -174,7 +178,9 @@ class _Screen:
     async def tabs(self) -> tuple[list[Tab], Meter]:
         servers = await self._servers()
         tools, meter = await self._tools(servers)
-        tabs = [self._model(), tools, self._chat()]
+        connectors, steps = connectors_tab(self._setup)
+        self.steps |= steps
+        tabs = [self._model(), tools, self._chat(), connectors]
         if self._about is not None:
             tabs.append(_you(self._about))
         return tabs, meter
@@ -238,10 +244,7 @@ class _Screen:
             inside = tuple(tool(name, names) for name, names in parts.items())
             alone = len(inside) == 1
             built_in.append(inside[0] if alone else Row(label, label, "", hint, inside=inside))
-        levels = {name: f"{name}: {text}" for name, text in TOKENS.items()}
-        level = Row("tokens", "Token use", current.tokens, "", levels)
         groups = [
-            Group("Tokens", (level,)),
             Group("Built-in tools", tuple(built_in)),
             Group("MCP servers", servers),
         ]
@@ -250,13 +253,13 @@ class _Screen:
         tab = Tab("Tools", tuple(groups))
 
         if chat is None:
-            return tab, Meter(tab.name, level.key, costs.rest + prompt_tokens(self._about))
+            return tab, Meter(tab.name, _LEVEL, costs.rest + prompt_tokens(self._about))
         rows = [r for row in (*built_in, *servers) for r in (row.inside or (row,))]
         known = sum(row.costs.get(current.tokens, 0) for row in rows if row.value == ON)
         rest = max(0, tokens(await chat.size_of_request()) - known)
         used = chat.used
         note = f"This chat so far: {_short(used.sent_tokens)} in, {_short(used.output_tokens)} out"
-        return tab, Meter(tab.name, level.key, rest, note)
+        return tab, Meter(tab.name, _LEVEL, rest, note)
 
     async def _servers(self) -> tuple[Row, ...]:
         """The user's own, and in a chat also those of the project."""
@@ -319,6 +322,7 @@ class _Screen:
         if level not in {*levels, OFF}:
             levels = {level: f"{looks}, at a level of your own"} | levels
         levels[OFF] = "Attacks are not looked for. What asks for permission stays the same"
+        amounts = {name: f"{name}: {text}" for name, text in TOKENS.items()}
         return Tab(
             "Chat",
             (
@@ -329,6 +333,7 @@ class _Screen:
                         Row("security", "Check for attacks", level, "", levels),
                     ),
                 ),
+                Group("Tokens", (Row(_LEVEL, "Token use", current.tokens, "", amounts),)),
                 Group(
                     "Look",
                     (
@@ -397,6 +402,8 @@ class _Screen:
             await self._switch(servers, always)
         if "security" in changes:
             self._save_security(changes["security"])
+        if ACTIVE in changes:
+            use_connector(setup, changes[ACTIVE])
         if "window" in changes and self._web is not None:
             await show_window(setup, self._web, changes["window"] == ON)
         if "keys" in changes:
@@ -412,7 +419,7 @@ class _Screen:
                 settings[key], text = value, f"{value} mode"
             elif key == "theme":
                 settings[key], text = value, f"{value} colours"
-            elif key == "tokens":
+            elif key == _LEVEL:
                 settings[key], text = value, f"{value} token use"
             elif key == "max_turns":
                 settings[key], text = int(value), f"{value} steps in one turn"

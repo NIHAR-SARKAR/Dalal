@@ -10,14 +10,15 @@ Product "Dalal(agent)". Command `dalal`. Import `dalal`. PyPI package `dalal-age
 
 ## Stack
 Typer, prompt_toolkit, Rich, Pydantic v2, anthropic, openai, `mcp>=2.3,<3`, PyYAML,
-platformdirs, keyring, sqlite3, playwright. Tooling: uv (commit `uv.lock`), ruff, mypy, pytest,
+platformdirs, keyring, sqlite3, playwright. Only as extras, for Dalal Connect: python-telegram-bot, discord.py,
+pydle, truststore, fastapi, uvicorn. Tooling: uv (commit `uv.lock`), ruff, mypy, pytest,
 import-linter, PyInstaller (release only).
 
 ## Layout
 ```
 src/dalal/
   core/       agent.py events.py messages.py permissions.py context.py ports.py inputs.py
-              guard.py
+              guard.py text.py
   providers/  anthropic.py openai_compat.py openai_responses.py azure.py bedrock.py
   tools/      registry.py files.py shell.py system.py search.py
   mcp/        manager.py adapter.py
@@ -27,12 +28,15 @@ src/dalal/
   scheduler/  when.py store.py permission.py runner.py tool.py calls.py
   security/   classifier.py log.py
   research/   model.py store.py web.py researcher.py report.py tool.py
+  connect/    config.py models.py adapter.py registry.py gateway.py webhooks.py access.py
+              conversations.py desk.py tasks.py approvals.py commands.py responder.py outlet.py text.py media.py
+              store.py audit.py channels/ (telegram discord whatsapp line irc)
   recipes.py loading.py
   storage/    config.py project.py secrets.py keyfile.py unlock.py sessions.py
               about.py admin.py
   cli/        app.py startup.py headless.py repl.py home.py prompts.py form.py mentions.py render.py
               panel.py panel_view.py
-              scheduled.py schedule_view.py research_view.py
+              scheduled.py schedule_view.py research_view.py connecting.py
               research_summary.py
               theme.py animations.py effects.py commands/
 assets/       dalal-logo.png and the pictures in README and docs
@@ -107,6 +111,10 @@ read_file, write_file, edit_file (exact find and replace), list_dir, search, she
 (PowerShell on Windows, bash or zsh elsewhere, or with `program` also cmd and sh). Timeouts and output caps on all.
 The system prompt names the system with its version, the shell and what installs programs (`tools/system.py`).
 Each tool declares risk: read, write or execute.
+
+A note in the system prompt (`SCHEDULER_NOTE`) says that scheduled tasks and jobs mean the scheduler of Dalal: one model asked
+which scheduler was meant. In a chat the prompt also names the tools that are turned off (`OFF_NOTE`), so that the model
+says so and does not guess.
 
 The first message of a chat and of each new day says the date (`day_note`), and so does the message of `run`: models do
 not know it, or take the date in UTC. It is not in the system prompt, which stays the same when a chat is resumed.
@@ -332,6 +340,33 @@ time without a history, and answers in JSON.
   task's time, so that a report is written before the task ends.
 - `research: {format, rounds, words}` is read only from the user's own config.
 
+## Dalal Connect
+Guide: `docs/connect/`. A front end for chat apps. Each chat is an `Agent` with the usual events, policy, tools and sessions.
+- Adapters only translate. `Gateway.deliver` checks each message: group trigger, lists of users and groups, duplicates.
+  Then come limits, commands and the agent. Nobody is allowed at first, and unknown people are told their id once an hour.
+- The ids are ones that cannot be taken over. On IRC this is the account from WHOIS, not the nickname.
+- `Approvals`: a random id for one exact call, person, chat and time. No "always". A call that cannot be shown whole, or
+  whose question does not arrive, is refused. Buttons can only hold `approve:ID` or `reject:ID`. No admin mode.
+- Each chat has its own guard and browser. MCP servers are shared. `send_file` sends files of the folder only.
+- `scheduler`, `remember` and `research` (`desk.py`) have no forms here. `check` works out the exact change and shows it, with
+  `always_ask`, and `call` does only what was shown. What is missing goes back to the model as an error. A list is a read.
+- The owner is `owner` or the first of `allowed_users`. They see all tasks (`tasks.py`), others only their own, and only the owner
+  may use `remember`, or give a task more than reading tools.
+- `/task` (also `/scheduler`) lists, plans with reading tools only, turns on and off, and deletes. The gateway runs tasks like an open chat, and brings the answers back.
+- Several apps can be set up and one is active, `enabled` in its settings. The tab Connectors and `dalal connect` share the steps
+  in `cli/commands/connectors.py`, which keep it so. A file that names several is refused at the start, unless `--only` picks one.
+- `Keeper` connects one app again with growing pauses. `SetupError` ends that until a restart. One failing app stops no other.
+- `connect.db`: chats, seen messages, refused people, a heartbeat, and orders from `stop`, `restart` and `users`. One gateway
+  at a time. `connect.log`: who did what, never messages.
+- WhatsApp and LINE are called with httpx2 directly. The SDK of LINE was not taken: it brings many packages for a few calls.
+  Signatures are checked over the raw body before it is read. pydle finds no certificates on Windows and does not notice each
+  lost connection, so `channels/irc.py` brings its own TLS context and ends such a session.
+- Missing packages are installed after a yes when a connector is added (`packages.py`), with uv or pip, into the Python that runs
+  Dalal, outside the project's folder and without keys in the environment.
+- Libraries are extras and are imported by name, so other installations and the packaged program do not have them.
+- `connect: {...}` is read only from the user's own config. It names variables. Typed tokens are kept like keys, as
+  `connect:APP:NAME`. Shell commands do not inherit these variables.
+
 ## Undo
 `/undo` puts back the files that the last turn changed with `write_file` and `edit_file`, byte for
 byte, and removes files and folders it made (`tools/undo.py`). It lists them and asks first, and asks
@@ -388,10 +423,10 @@ itself (`platform.yml`), each program with its own `.sha256`, so one that fails 
 The release is hidden until it has a program. The formula comes last, because it names three programs. There is no build for Macs with an ARM processor. The license is MIT.
 
 ## Commands
-Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal research [start|resume|list|show|log|export|archive|delete|settings]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
+Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal research [start|resume|list|show|log|export|archive|delete|settings]`, `dalal connect [start|stop|restart|status|add|use|remove|users|logs|test]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
 `dalal configure`, `dalal mcp [add|list|remove]`, `dalal skills list`,
 `dalal recipe [list|show]`, `dalal plugins list`, `dalal profile`, `dalal browser`, `dalal info`, `dalal doctor`.
-`dalal configure` shows all settings in four tabs (`cli/commands/settings.py`): Model, Tools, Chat, You. Rows are
+`dalal configure` shows all settings in five tabs (`cli/commands/settings.py`): Model, Tools, Chat, Connectors, You. Rows are
 switches, values that Enter goes through, sets of switches that open, and rows that ask questions and come back.
 - `cli/panel.py` is the model: tabs, rows, search in all tabs, what was changed. It knows nothing about the terminal.
   `cli/panel_view.py` draws it for a size and a time, and `Prompts.browse` runs it.
@@ -402,13 +437,14 @@ switches, values that Enter goes through, sets of switches that open, and rows t
 - The tab Tools shows about how many tokens go with every request (`cli/commands/costs.py`): the length of the system
   prompt and the real tool list divided by four, with the costs of each tool. A test compares what it promises with what
   a chat then sends. Without a chat, what a project adds is not counted. It does not wait for servers that start.
+- `/tokens` is the row Token use in the tab Chat. The bar in the tab Tools follows it.
 - `/tools`, `/tokens`, `/mode`, `/theme`, `/mcp`, `/browser`, `/security`, `/profile` and `/model` work as before.
 
 The setup of a model offers services by name (`cli/commands/services.py`); most are `openai_compat` with a known
 address. It can send a test message with a tool, and starts a new MCP server once before saving it.
 For MCP servers it stores the names of variables, never their values. `dalal mcp add` without
 arguments asks the same questions. The first `dalal` goes straight to choosing a model.
-Chat: /help /configure /profile /browser /model /mode /tokens /admin /security /tools /mcp /skills /recipe /resume /scheduler /research /undo /compact /status /doctor
+Chat: /help /configure (also /settings) /profile /browser /model /mode /tokens /admin /security /tools /mcp /skills /recipe /resume /scheduler /research /undo /compact /status /doctor
 /clear /cls /theme /exit. `/model` also switches to a saved model.
 `/configure` is the same inside a chat (`Setup.chat`), and changes apply to it at once. The user
 says whether each is for this chat only or also for new ones, and is told if the project's settings or
@@ -434,7 +470,7 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 - While working: one plain line with a small spinning circle, what is running or "Thinking", seconds, "Esc to cancel"
 - Questions are lists to move through with the arrow keys, or lines to type (`cli/prompts.py`).
   Long lists can be searched. A question that is answered shrinks to one line. Esc cancels
-- Settings: tabs like folders, at most 78 columns and 24 rows, and all four tabs fit in 40 columns. Below 60 columns
+- Settings: tabs like folders, at most 78 columns and 24 rows, and all five tabs fit in 40 columns (Connectors is called Apps there). Below 60 columns
   the texts are shorter and the bars of the costs are left out. It opens from a line of light in the middle in 0.55 s.
   A new tab is deciphered row by row in 0.5 s while the folder glides to it. Knobs slide, new values are deciphered
   and glow, and the token bar runs to its new length. Keys count at once, also during an effect

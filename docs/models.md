@@ -4,13 +4,14 @@
 ## Set it up
 ![The settings, opened inside a chat with /configure. The tab Tools shows what each tool costs](../assets/configure.png)
 
-`dalal configure`, or `/configure` in a chat, shows all settings in four tabs:
+`dalal configure`, or `/configure` or `/settings` in a chat, shows all settings in five tabs:
 
 | Tab | What is there |
 | --- | --- |
 | **Model** | the service, its key and the model; saved models, to switch or forget them (in a chat, `/model` does the same); steps in one turn; where keys are kept |
 | **Tools** | how many tokens go with every request; the built-in tools, on or off; [MCP servers](mcp.md); the [browser](browser.md) |
-| **Chat** | when to ask first; the [check for attacks](security.md); colours; animations; what a new [research](research.md) starts with |
+| **Chat** | when to ask first; how much the model is told about its tools (`/tokens`); the [check for attacks](security.md); colours; animations; what a new [research](research.md) starts with |
+| **Connectors** | the [chat apps](connect/overview.md) you have set up, which one is active, adding, changing and deleting them |
 | **You** | what Dalal knows [about you](profile.md), its tone and your rules |
 
 | Key | What it does |

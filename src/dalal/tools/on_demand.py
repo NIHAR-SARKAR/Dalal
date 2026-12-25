@@ -19,7 +19,8 @@ from dalal.mcp.lookup import CALL, LOOK_UP, LooksUp, ToolLookup
 ON_DEMAND: Mapping[str, str] = {
     "web_look": "see the buttons, links and fields of the open page",
     "web_act": "click, type or choose on the open page",
-    "scheduler": "reminders, and anything to do later or repeatedly; list or change planned tasks",
+    "scheduler": "the user's scheduled tasks and jobs: list, add or change them; reminders, "
+    "anything to do later or repeatedly",
     "remember": "save, change or forget something about the user for all chats",
     "research": "long web research with a report, only if the user asks for that",
 }

@@ -16,6 +16,7 @@ import platformdirs
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from dalal.connect.config import ConnectSettings
 from dalal.core.permissions import Mode
 
 
@@ -232,6 +233,9 @@ class Settings(Profile):
     research: ResearchSettings = Field(default_factory=ResearchSettings)
     """Read only from the user's own config, see `read_research`."""
 
+    connect: ConnectSettings = Field(default_factory=ConnectSettings)
+    """Chat apps. Read only from the user's own config, see `read_connect`."""
+
     key_storage: Literal["auto", "file"] = "auto"
     """Where typed keys go. Read only from the user's own config. `file` never uses a keyring."""
 
@@ -371,6 +375,11 @@ def read_security(path: Path) -> SecuritySettings:
 def read_research(path: Path) -> ResearchSettings:
     """A project cannot make a research longer, because that costs the user tokens."""
     return merge(read_config(path)).research
+
+
+def read_connect(path: Path) -> ConnectSettings:
+    """A project cannot let anybody in, or change where messages go."""
+    return merge(read_config(path)).connect
 
 
 def _validate(data: Mapping[str, Any], source: str) -> Settings:

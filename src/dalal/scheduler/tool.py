@@ -52,7 +52,7 @@ class SchedulerTools:
         return [ToolSpec(NAME, description, slim(SchedulerArgs.model_json_schema()), Risk.READ)]
 
     async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
-        parsed = _parse(args)
+        parsed = parse_args(args)
         title = " ".join(filter(None, [f"Scheduler: {parsed.action}", parsed.task]))
         return ToolCheck(Risk.READ, Preview(title), NAME)
 
@@ -60,10 +60,10 @@ class SchedulerTools:
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
         assert self.arrange is not None
-        return ToolResult(await self.arrange(_parse(args)), is_trusted=True)
+        return ToolResult(await self.arrange(parse_args(args)), is_trusted=True)
 
 
-def _parse(args: dict[str, Any]) -> SchedulerArgs:
+def parse_args(args: dict[str, Any]) -> SchedulerArgs:
     try:
         return SchedulerArgs.model_validate(args)
     except ValidationError as exc:

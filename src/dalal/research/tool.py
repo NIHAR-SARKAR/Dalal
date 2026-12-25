@@ -76,19 +76,19 @@ class ResearchTools:
         return [] if self.start is None else [research_spec()]
 
     async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
-        return ToolCheck(Risk.READ, Preview("Research", _parse(args).topic), NAME)
+        return ToolCheck(Risk.READ, Preview("Research", parse_args(args).topic), NAME)
 
     async def call(
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
         assert self.start is not None
         try:
-            return ToolResult(await self.start(_parse(args)), is_news=True)
+            return ToolResult(await self.start(parse_args(args)), is_news=True)
         except ResearchError as exc:
             return ToolResult(str(exc), is_error=True, is_news=True)
 
 
-def _parse(args: dict[str, Any]) -> ResearchArgs:
+def parse_args(args: dict[str, Any]) -> ResearchArgs:
     try:
         return ResearchArgs.model_validate(args)
     except ValidationError as exc:

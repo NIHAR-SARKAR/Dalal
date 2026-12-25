@@ -47,6 +47,8 @@ class Group:
 class Tab:
     name: str
     groups: tuple[Group, ...]
+    short: str = ""
+    """Its name in a small window, if the other one is long."""
 
 
 @dataclass(frozen=True)

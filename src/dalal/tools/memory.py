@@ -55,17 +55,17 @@ class MemoryTools:
         return [ToolSpec(NAME, description, slim(MemoryArgs.model_json_schema()), Risk.READ)]
 
     async def check(self, name: str, args: dict[str, Any]) -> ToolCheck:
-        parsed = _parse(args)
+        parsed = parse_args(args)
         return ToolCheck(Risk.READ, Preview(f"Memory: {parsed.action}", parsed.text), NAME)
 
     async def call(
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
         assert self.ask is not None
-        return ToolResult(await self.ask(_parse(args)), is_trusted=True)
+        return ToolResult(await self.ask(parse_args(args)), is_trusted=True)
 
 
-def _parse(args: dict[str, Any]) -> MemoryArgs:
+def parse_args(args: dict[str, Any]) -> MemoryArgs:
     try:
         parsed = MemoryArgs.model_validate(args)
     except ValidationError as exc:

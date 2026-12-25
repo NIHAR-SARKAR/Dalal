@@ -22,6 +22,9 @@ class MemoryStore:
     def set(self, account: str, secret: str) -> None:
         self.entries[account] = secret
 
+    def forget(self, account: str) -> None:
+        self.entries.pop(account, None)
+
     def available(self) -> bool:
         return True
 

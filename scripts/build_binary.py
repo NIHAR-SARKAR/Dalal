@@ -71,6 +71,7 @@ def main() -> None:
             f"--distpath={ROOT / 'dist'}",
             f"--workpath={ROOT / 'build'}",
             f"--specpath={ROOT / 'build'}",
+            "--exclude-module=fastapi",  # only for chat apps, which the program does not have
             "--log-level=WARN",
         ]
     )

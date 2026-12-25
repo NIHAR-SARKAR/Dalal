@@ -25,6 +25,9 @@ from dalal.cli.theme import pick_palette
 from dalal.core.context import (
     ADMIN_NOTE,
     MEMORY_NOTE,
+    OFF_NOTE,
+    SCHEDULER_NOTE,
+    SCHEDULER_OFF_NOTE,
     STRANGER_NOTE,
     Session,
     build_system_prompt,
@@ -308,6 +311,10 @@ class Runtime:
     """Built-in tools that the model does not get. A chat may change it."""
     about: About
     browser: BrowserTools
+    web_tools: ToolSource
+    """The one of `tools` that uses `browser`."""
+    new_browser: Callable[[], BrowserTools]
+    """Another browser, for a conversation that must not see the pages of this one."""
     guard: Guard
     security_log: SecurityLog
 
@@ -336,11 +343,13 @@ async def prepare(
     unlock: Callable[[cfg.Settings], Awaitable[None]] | None = None,
     wants_server: Callable[[str], bool] = lambda name: True,
     unattended: bool = False,
+    remote: bool = False,
 ) -> Runtime:
     """With `background`, MCP servers go on starting after this returns.
 
     `ask_key` asks for a missing key and puts it in `keys`. `unlock` opens the system's keyring.
-    `unattended` is for a scheduled task, where nobody can answer.
+    `unattended` is for a scheduled task, where nobody can answer. `remote` is for chat apps, where
+    somebody can, but not in this terminal.
     """
     store = keys or saved_keys()
     folder = Path.cwd().resolve()
@@ -359,7 +368,7 @@ async def prepare(
         for secret in KeyFile(key_file_path()).read().values():
             redact.add(secret)
     redact.add(os.environ.get(SEARCH_KEY))
-    hidden = {SEARCH_KEY}
+    hidden = {SEARCH_KEY, *cfg.read_connect(config_path()).variables()}
     for profile in cfg.read_profiles(config_path()).values():
         hidden |= secret_env_names(profile)
 
@@ -420,13 +429,21 @@ async def prepare(
     except AboutError as exc:
         warn(console, str(exc))
         wishes, known = [], ""
-    nobody = unattended or (ask is None and settings.mode is not Mode.AUTO)
-    web = browser_tools(hidden=ask is None, unattended=nobody, hidden_env=hidden)
+    nobody = unattended or (ask is None and settings.mode is not Mode.AUTO and not remote)
+
+    def new_browser() -> BrowserTools:
+        return browser_tools(hidden=ask is None, unattended=nobody, hidden_env=hidden)
+
+    web = new_browser()
     off: set[str] = set(settings.disabled_tools)
     can_open = web.browser.available or off & {"web_search", "web_open"}
     notes = [_NO_BROWSER] if web.on and not can_open else []
     if ask is not None and "remember" not in off:  # only a chat has this tool
         notes += [MEMORY_NOTE] if known else [MEMORY_NOTE, STRANGER_NOTE]
+    if ask is not None or remote:
+        if off:
+            notes.append(OFF_NOTE.format(tools=", ".join(sorted(off))))
+        notes.append(SCHEDULER_OFF_NOTE if "scheduler" in off else SCHEDULER_NOTE)
     if settings.mode is Mode.ADMIN:
         notes.append(ADMIN_NOTE)
     system = build_system_prompt(
@@ -457,6 +474,7 @@ async def prepare(
 
     undo = UndoLog()
     builtin = builtin_tools(folder, hidden_env=hidden, undo=undo)
+    web_tools = Switched(web, off)
     return Runtime(
         settings=settings,
         folder=folder,
@@ -464,7 +482,7 @@ async def prepare(
         tools=[
             Switched(builtin, off),
             SkillTools(skills),
-            Switched(web, off),
+            web_tools,
             PluginTools(plugins.tools),
             mcp.tools(),
         ],
@@ -480,6 +498,8 @@ async def prepare(
         tools_off=off,
         about=about,
         browser=web,
+        web_tools=web_tools,
+        new_browser=new_browser,
         guard=set_guard(Guard(), cfg.read_security(config_path())),
         security_log=security_log(redact),
     )

@@ -11,7 +11,17 @@ from rich.text import Text
 from dalal.cli.commands.setup import Setup
 from dalal.cli.prompts import Cancelled, Choice, confirm
 from dalal.cli.render import safe_text
-from dalal.storage.about import LIMITS, MEMORY, RULES, SOUL, USER, About, AboutError, one_line
+from dalal.storage.about import (
+    LIMITS,
+    MEMORY,
+    PLACES,
+    RULES,
+    SOUL,
+    USER,
+    About,
+    AboutError,
+    one_line,
+)
 from dalal.tools.memory import MemoryArgs
 
 OPTIONS = {
@@ -34,8 +44,6 @@ _TEXTS = {
     RULES: ("Your rules", "Such as: always run the tests after a change"),
 }
 
-_FILES = {"details": USER, "memory": MEMORY, "style": SOUL, "rules": RULES}
-"""Where each kind of entry of the `remember` tool is kept."""
 _REFUSED = "The user said no. Nothing was changed."
 _MOST_QUESTIONS = 10
 
@@ -246,7 +254,7 @@ async def confirm_memory(setup: Setup, about: About, args: MemoryArgs) -> str:
             return "Forgotten."
         lines = [about.clean(line) for line in args.text.splitlines() if line.strip()]
         lines = [line.removeprefix("- ") for line in lines]
-        name = _FILES[args.where]
+        name = PLACES[args.where]
         for line in lines:  # before the question, which should not be asked in vain
             about.check_secret(line)
             if name == USER and not line.partition(":")[2].strip():

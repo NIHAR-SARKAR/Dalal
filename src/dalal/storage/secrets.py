@@ -23,6 +23,8 @@ class SecretStore(Protocol):
 
     def set(self, account: str, secret: str) -> None: ...
 
+    def forget(self, account: str) -> None: ...
+
     def available(self) -> bool:
         """Whether it can keep a key at all. Many Linux systems without a desktop cannot."""
         ...
@@ -57,6 +59,19 @@ class KeyringStore:
             keyring.set_password(SERVICE, account, secret)
         except keyring.errors.NoKeyringError as exc:
             raise SecretStoreError("This system has no keyring") from exc
+        except Exception as exc:
+            raise SecretStoreError(f"The system keyring failed: {type(exc).__name__}") from exc
+
+    def forget(self, account: str) -> None:
+        if keyring_state() in (Keyring.NEW, Keyring.LOCKED):
+            return
+        import keyring
+        import keyring.errors
+
+        try:
+            keyring.delete_password(SERVICE, account)
+        except (keyring.errors.PasswordDeleteError, keyring.errors.NoKeyringError):
+            return  # it was not there
         except Exception as exc:
             raise SecretStoreError(f"The system keyring failed: {type(exc).__name__}") from exc
 
@@ -99,6 +114,11 @@ class SavedKeys:
         with contextlib.suppress(SecretStoreError):
             self._file.remove(account)
 
+    def forget(self, account: str) -> None:
+        self._file.remove(account)
+        if not self._only_file:
+            self._keyring.forget(account)
+
     def available(self) -> bool:
         return self._only_file or self._keyring.available()
 
@@ -116,6 +136,10 @@ class SessionKeys:
     def set(self, account: str, secret: str) -> None:
         self._typed[account] = secret
         self._store.set(account, secret)
+
+    def forget(self, account: str) -> None:
+        self._typed.pop(account, None)
+        self._store.forget(account)
 
     def available(self) -> bool:
         return self._store.available()

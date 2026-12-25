@@ -28,6 +28,7 @@ from tests.fakes import reply
 from tests.test_cli_repl import Rig as ChatRig
 from tests.test_configure import Rig
 from tests.test_live_setup import ALWAYS, HERE, SERVER, rig_with, saved, saved_file
+from tests.test_panel import picture
 
 DOCS = {"type": "http", "url": "https://a/mcp"}
 
@@ -50,7 +51,7 @@ def test_every_tool_can_be_switched() -> None:
     assert sorted(names) == sorted(TOOLS)
 
 
-async def test_the_four_tabs(tmp_path: Path) -> None:
+async def test_the_tabs(tmp_path: Path) -> None:
     rig = Rig(
         tmp_path,
         provider="anthropic",
@@ -64,16 +65,31 @@ async def test_the_four_tabs(tmp_path: Path) -> None:
     about.set_detail("Name", "Asha")
     about.set_text("SOUL.md", "Friendly\nand brief")
     panel = await panel_of(rig, about, web_tools(tmp_path))
-    assert [tab.name for tab in panel.tabs] == ["Model", "Tools", "Chat", "You"]
+    assert [tab.name for tab in panel.tabs] == ["Model", "Tools", "Chat", "Connectors", "You"]
     values = {row.label: panel.value(row) for row in panel._all()}
     assert values["Model and provider"] == "m on Anthropic" and values["Saved models"][:4] == "Work"
     assert values["Steps in one turn"] == "35" and values["Check for attacks"] == "from 70%"
     assert values["docs"] == ON and values["Files"] == ON and values["Search page"] == "DuckDuckGo"
     assert values["Details"] == "1 saved" and values["Tone"] == "Friendly and brief"
+    places = {row.key: tab.name for tab in panel.tabs for g in tab.groups for row in g.rows}
+    assert places["tokens"] == "Chat"
     assert "admin" not in find(panel, "When to ask first").options
     empty = await panel_of(Rig(tmp_path / "empty"))
-    assert [tab.name for tab in empty.tabs] == ["Model", "Tools", "Chat"]
+    assert [tab.name for tab in empty.tabs] == ["Model", "Tools", "Chat", "Connectors"]
     assert "Saved models" not in {row.label for row in empty._all()}
+
+
+@pytest.mark.parametrize("columns", [40, 60, 100])
+async def test_all_tabs_fit(tmp_path: Path, columns: int) -> None:
+    panel = await panel_of(Rig(tmp_path), About(tmp_path / "about"))
+    connectors = "Connectors" if columns >= 60 else "Apps"
+    for _ in panel.tabs:
+        drawn = picture(panel, columns)
+        names = drawn.splitlines()[1].replace("│", " ").split()
+        assert names == ["Model", "Tools", "Chat", connectors, "You"]
+        assert max(len(line) for line in drawn.splitlines()) <= columns
+        assert "╮" in drawn.splitlines()[0]
+        panel.turn(1)
 
 
 async def test_tools_and_tokens_in_a_chat(tmp_path: Path) -> None:
@@ -96,6 +112,13 @@ async def test_tools_and_tokens_in_a_chat(tmp_path: Path) -> None:
     assert set(saved(rig)["disabled_tools"]) == off - {"shell"}
     await rig.send("hi")
     assert "shell on" in rig.providers[0].requests[0][-1].text
+
+
+async def test_settings_is_another_name_for_configure(tmp_path: Path) -> None:
+    rig = rig_with(tmp_path, answers=(("Colours", "light"), "Done", ALWAYS))
+    await rig.send("/settings")
+    assert saved(rig) == {"theme": "light"}
+    assert "/settings" in await rig.send("/help")
 
 
 async def test_esc_in_the_last_question_goes_back(tmp_path: Path) -> None:

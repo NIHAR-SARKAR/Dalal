@@ -167,11 +167,14 @@ class PanelView:
 
     def _tabs(self) -> None:
         put, primary, glyphs = self.canvas.put, self.palette.primary, self.glyphs
-        column, gap = (3, 4) if self.small else (5, 5)
+        column, gap = (3, 3) if self.small else (5, 5)
         places: list[tuple[int, int]] = []
-        for tab in self.panel.tabs:
-            places.append((column, len(tab.name)))
-            column += len(tab.name) + gap
+        names = [tab.name for tab in self.panel.tabs]
+        if column + sum(len(name) + gap for name in names) > self.width:
+            names = [tab.short or tab.name for tab in self.panel.tabs]
+        for name in names:
+            places.append((column, len(name)))
+            column += len(name) + gap
         put(2, 0, glyphs.empty * self.width, primary)
         searching = bool(self.panel.query)
         if not searching:
@@ -191,9 +194,9 @@ class PanelView:
             ):
                 put(row, left, one, primary)
                 put(row, right, other, primary)
-        for number, (tab, (place, _)) in enumerate(zip(self.panel.tabs, places, strict=True)):
+        for number, (name, (place, _)) in enumerate(zip(names, places, strict=True)):
             active = number == self.panel.tab and not searching
-            put(1, place, tab.name, "" if active else self.palette.muted, bold=active)
+            put(1, place, name, "" if active else self.palette.muted, bold=active)
 
     def _search(self, row: int, column: int) -> None:
         prompt, query = f"{self.glyphs.prompt} ", self.panel.query

@@ -75,6 +75,9 @@ return. Any service with the text classification format of Hugging Face works:
 on your own computer, or one that you trust with that. Addresses need `https`, or `http` on this computer. If it does
 not answer, the patterns still work, and Dalal tells you once.
 
+## In chat apps
+[Dalal Connect](connect/security.md) uses the same check, and has rules of its own for who may write and approve.
+
 ## What it cannot do
 - It does not read pictures, and it knows English phrases best.
 - It does not judge what the model writes into files, only which file it is.

@@ -17,8 +17,13 @@ _TRIES = 3
 
 async def keep_key(setup: Setup, settings: Settings, key: str) -> bool:
     """False if the key is only known until Dalal closes."""
-    account, file = key_account(settings), setup.key_file
-    await open_system_keyring(setup, settings, create=True)
+    return await keep_secret(setup, key_account(settings), key)
+
+
+async def keep_secret(setup: Setup, account: str, key: str) -> bool:
+    """The same for any secret, under the name `account`."""
+    file = setup.key_file
+    await open_keyring_for(setup, account, create=True)
     try:
         setup.store.set(account, key)
         if setup.keys_in_file:
@@ -58,7 +63,11 @@ async def open_system_keyring(setup: Setup, settings: Settings, *, create: bool)
 
     Not needed if this model's key is in the file.
     """
-    if setup.keys_in_file or setup.key_file.has(key_account(settings)):
+    await open_keyring_for(setup, key_account(settings), create=create)
+
+
+async def open_keyring_for(setup: Setup, account: str, *, create: bool) -> None:
+    if setup.keys_in_file or setup.key_file.has(account):
         return
     state = await asyncio.to_thread(keyring_state)
     try:

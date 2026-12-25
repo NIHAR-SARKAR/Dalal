@@ -25,6 +25,7 @@ from dalal.cli.commands.admin import ADMIN_WARNING
 from dalal.cli.commands.browser import browser as use_browser
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
 from dalal.cli.commands.configure import ask_missing_key, choose_model
+from dalal.cli.commands.connect_app import connect_app
 from dalal.cli.commands.doctor import Doctor
 from dalal.cli.commands.keyring import open_system_keyring
 from dalal.cli.commands.manage import (
@@ -102,6 +103,7 @@ app.add_typer(recipe_app, name="recipe")
 app.add_typer(plugins_app, name="plugins")
 app.add_typer(scheduler_app, name="scheduler")
 app.add_typer(research_app, name="research")
+app.add_typer(connect_app, name="connect")
 
 ProviderOption = Annotated[
     str | None, typer.Option(help="anthropic, openai_compat, azure, bedrock or a plugin's.")

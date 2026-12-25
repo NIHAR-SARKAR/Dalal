@@ -37,6 +37,7 @@ tools by asking in ordinary words. No desktop app, no configuration file to writ
 - **Search and browser.** It looks things up on the web, reads pages, and clicks and types when you agree.
 - **Research.** `/research` searches in rounds, compares websites, checks each quote and writes a report with
   its sources. You can stop it and go on later.
+- **From your phone.** Write to it from Telegram, Discord, WhatsApp, LINE or IRC. Only people you add get an answer.
 - **Knows you.** Your name, address and preferences, saved once, in every chat and job.
 - **Few tokens.** Only the tools that most chats need are described to the model. `/configure` shows about what each
   tool costs, and you turn off those you do not want.
@@ -188,6 +189,19 @@ found:
 
 More in the [research guide](docs/research.md).
 
+## From Telegram, Discord, WhatsApp, LINE and IRC
+```
+uv tool install --force "dalal-agent[telegram] @ git+https://github.com/NIHAR-SARKAR/Dalal"
+dalal connect add telegram
+dalal connect start
+```
+
+**Dalal Connect** answers in your chat app with the same model, tools and MCP servers, from a folder on your computer.
+`/configure` has a tab **Connectors** to add several apps and choose the active one. Nobody can use it until you add them. It asks before it changes something, with buttons where the app has them, and only
+the person who asked can say yes. The single program file has no chat apps, so this needs [uv](https://docs.astral.sh/uv/).
+
+More in the guide to [Dalal Connect](docs/connect/overview.md).
+
 ## Your model, your choice
 Anthropic, OpenAI, Azure, Amazon Bedrock, Google Gemini, OpenRouter, Mistral, DeepSeek, xAI, Groq,
 Together AI, Hugging Face, and any other OpenAI-compatible server. With **Ollama** or **LM Studio** the
@@ -207,6 +221,7 @@ Keys go into your system's encrypted keyring where there is one. The guide to
 | [Scheduled tasks](docs/scheduler.md) | planning, tools, missed runs |
 | [Search and browser](docs/browser.md) | searching, sign-ins, web pages in tasks, privacy |
 | [Research](docs/research.md) | how it works, what "confirmed" means, reports, settings, costs |
+| [Dalal Connect](docs/connect/overview.md) | Telegram, Discord, WhatsApp, LINE and IRC: setup, settings, security |
 | [Security check](docs/security.md) | hidden orders in web pages and files, dangerous commands |
 | [About you](docs/profile.md) | your details, how Dalal talks, its memory |
 | [Using Dalal](docs/guide.md) | keys and commands, files, undo, tokens, permissions, saved chats |

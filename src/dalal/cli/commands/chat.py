@@ -53,6 +53,7 @@ def builtin_commands() -> CommandRegistry:
     registry = CommandRegistry()
     registry.add("help", "Show commands and keys", _help)
     registry.add("configure", "Change any setting: models, MCP servers, mode, colours", _configure)
+    registry.add("settings", "The same as /configure", _configure)
     registry.add("profile", "What Dalal knows about you, and how it talks", _profile, ABOUT_OPTIONS)
     registry.add("browser", "Search the web, sign in, or turn it off", _browser, BROWSER_OPTIONS)
     registry.add("model", "Another model, or a saved one: /model [name]", _model)

@@ -15,6 +15,8 @@ from datetime import date
 from pathlib import Path
 
 USER, SOUL, RULES, MEMORY = "USER.md", "SOUL.md", "AGENT.md", "memory/MEMORY.md"
+PLACES = {"details": USER, "memory": MEMORY, "style": SOUL, "rules": RULES}
+"""Where each kind of entry of the `remember` tool is kept."""
 _RULES_TOO = "AGENTS.md"
 LIMITS = {USER: 4_000, SOUL: 4_000, RULES: 8_000, MEMORY: 6_000}
 """Characters of each file that go to the model. A token is about four."""

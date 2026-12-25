@@ -271,7 +271,7 @@ async def test_settings_are_saved_together(tmp_path: Path) -> None:
         "max_turns": 60,
     }
     assert "anything your account can" in rig.text
-    assert "Saved. 60 steps in one turn, low token use, auto mode" in rig.text
+    assert "Saved. 60 steps in one turn, auto mode, low token use" in rig.text
 
 
 async def test_ctrl_c_saves_nothing(tmp_path: Path) -> None:

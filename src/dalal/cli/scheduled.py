@@ -10,6 +10,7 @@ from datetime import datetime
 
 from rich.console import Console
 
+from dalal.browser.tools import BrowserTools
 from dalal.cli.commands.research import (
     Engine,
     ResearchDesk,
@@ -63,7 +64,7 @@ async def run_task(
     status: Status = "failed"
     problem = ""
     runtime: Runtime | None = None
-    research = _Research(clock)
+    research = LoneResearch(clock)
     try:
         async with asyncio.timeout(seconds):
             plugins = installed_plugins(progress)
@@ -139,7 +140,7 @@ async def run_task(
     return status
 
 
-class _Research:
+class LoneResearch:
     """The `research` tool of one run. Nobody is asked, because the user chose it for the task."""
 
     def __init__(self, clock: Callable[[], float]) -> None:
@@ -149,16 +150,17 @@ class _Research:
         self.request: str | None = None
         """What the user wrote, once the model may use the tool. Before, the inputs are theirs."""
 
-    def tools(self, runtime: Runtime, until: float) -> ResearchTools:
-        quiet = Console(file=io.StringIO())
+    def desk(self, runtime: Runtime, browser: BrowserTools) -> ResearchDesk:
+        """Asks nothing and shows nothing."""
+        quiet = Console(file=io.StringIO(), theme=DARK.rich())
 
         async def engine() -> Engine:
             if self._provider is None:
                 self._provider = runtime.make_provider(runtime.settings)
-            web = research_web(runtime.browser)
+            web = research_web(browser)
             return Engine(self._provider, web, runtime.guard, runtime.security_log.add)
 
-        desk = ResearchDesk(
+        return ResearchDesk(
             quiet,
             TerminalPrompts(quiet, lambda: DARK, UNICODE, animate=False),
             research_store(runtime.redact),
@@ -169,6 +171,9 @@ class _Research:
             animate=False,
             clock=self._clock,
         )
+
+    def tools(self, runtime: Runtime, until: float) -> ResearchTools:
+        desk = self.desk(runtime, runtime.browser)
 
         async def start(args: ResearchArgs) -> str:
             if self.request is not None:
