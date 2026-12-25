@@ -39,7 +39,7 @@ from dalal.providers import ModelProvider, create_provider
 from dalal.recipes import RecipeFile, find_recipes
 from dalal.research.store import ResearchStore
 from dalal.scheduler.store import TaskStore
-from dalal.security.classifier import HttpClassifier
+from dalal.security.classifier import set_guard
 from dalal.security.log import SecurityLog
 from dalal.skills.loader import Skill, find_skills, user_folders
 from dalal.skills.tool import SkillTools
@@ -59,6 +59,7 @@ from dalal.storage.secrets import (
 )
 from dalal.storage.sessions import SessionInfo, SessionStore
 from dalal.tools import TOOL_NAMES, builtin_tools
+from dalal.tools.switches import Switched
 from dalal.tools.system import describe_system, find_shell, shell_label
 from dalal.tools.undo import UndoLog
 
@@ -93,18 +94,6 @@ def security_log(redact: Callable[[str], str] = lambda text: text) -> SecurityLo
     return SecurityLog(cfg.user_data_dir() / "security.log", redact)
 
 
-def set_guard(guard: Guard, saved: cfg.SecuritySettings) -> Guard:
-    """Make the check follow the settings, also in the middle of a chat."""
-    guard.enabled, guard.threshold = saved.enabled, saved.threshold
-    variable = saved.classifier_key_env
-    guard.classifier = (
-        HttpClassifier(saved.classifier_url, lambda: os.environ.get(variable, ""))
-        if saved.classifier_url
-        else None
-    )
-    return guard
-
-
 def browser_tools(
     *, hidden: bool = False, unattended: bool = False, hidden_env: Collection[str] = ()
 ) -> BrowserTools:
@@ -123,6 +112,12 @@ def make_console(theme: str = "auto", *, stderr: bool = False) -> Console:
     return Console(theme=pick_palette(theme, os.environ).rich(), highlight=False, stderr=stderr)
 
 
+def can_animate(console: Console, wanted: bool = True) -> bool:
+    """Whether things may move here: a real terminal, and nobody said no."""
+    allowed = wanted and console.is_terminal and not console.is_dumb_terminal
+    return allowed and cfg.merge(cfg.read_config(config_path())).animations
+
+
 def fail(message: str) -> typer.Exit:
     make_console(stderr=True).print(message, style="error", markup=False, soft_wrap=True)
     return typer.Exit(2)
@@ -134,6 +129,7 @@ def warn(console: Console, message: str) -> None:
 
 def merge_settings(project: Mapping[str, Any], flags: Mapping[str, Any]) -> cfg.Settings:
     given = {k: v for k, v in flags.items() if v is not None}
+    project = {k: v for k, v in project.items() if k != "disabled_tools"}  # only the user's own
     saved = (cfg.read_config(config_path()), project, cfg.env_config(os.environ))
     if any(layer.get("mode") == Mode.ADMIN for layer in saved):
         raise cfg.ConfigError(
@@ -308,6 +304,8 @@ class Runtime:
     """Finds the key too, and raises ConfigError if there is none."""
     project_config: Mapping[str, Any]
     undo: UndoLog
+    tools_off: set[str]
+    """Built-in tools that the model does not get. A chat may change it."""
     about: About
     browser: BrowserTools
     guard: Guard
@@ -424,15 +422,17 @@ async def prepare(
         wishes, known = [], ""
     nobody = unattended or (ask is None and settings.mode is not Mode.AUTO)
     web = browser_tools(hidden=ask is None, unattended=nobody, hidden_env=hidden)
-    notes = [_NO_BROWSER] if web.on and not web.browser.available else []
-    if ask is not None:  # only a chat has the remember tool
+    off: set[str] = set(settings.disabled_tools)
+    can_open = web.browser.available or off & {"web_search", "web_open"}
+    notes = [_NO_BROWSER] if web.on and not can_open else []
+    if ask is not None and "remember" not in off:  # only a chat has this tool
         notes += [MEMORY_NOTE] if known else [MEMORY_NOTE, STRANGER_NOTE]
     if settings.mode is Mode.ADMIN:
         notes.append(ADMIN_NOTE)
     system = build_system_prompt(
         folder=folder,
         system=describe_system(),
-        shell=shell_label(find_shell()),
+        shell="" if "shell" in off else shell_label(find_shell()),
         instructions=[*wishes, *read_user_context(cfg.user_config_dir()), *project.context],
         skills=[(s.name, s.description) for s in skills],
         about_user=known,
@@ -461,7 +461,13 @@ async def prepare(
         settings=settings,
         folder=folder,
         system=system,
-        tools=[builtin, SkillTools(skills), web, PluginTools(plugins.tools), mcp.tools()],
+        tools=[
+            Switched(builtin, off),
+            SkillTools(skills),
+            Switched(web, off),
+            PluginTools(plugins.tools),
+            mcp.tools(),
+        ],
         skills=skills,
         recipes=recipes,
         plugins=plugins,
@@ -469,8 +475,9 @@ async def prepare(
         redact=redact,
         store=session_store(redact),
         make_provider=make_provider,
-        project_config=project.config,
+        project_config={k: v for k, v in project.config.items() if k != "disabled_tools"},
         undo=undo,
+        tools_off=off,
         about=about,
         browser=web,
         guard=set_guard(Guard(), cfg.read_security(config_path())),

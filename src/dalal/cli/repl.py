@@ -16,6 +16,7 @@ from collections.abc import (
 )
 from contextlib import AbstractContextManager
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,7 @@ from dalal.cli.mentions import (
     FileList,
     MentionCompleter,
     attach,
+    day_note,
     is_typing_mention,
     typed_part,
 )
@@ -65,11 +67,12 @@ from dalal.cli.schedule_view import result_panel
 from dalal.cli.theme import Glyphs, Palette, pick_glyphs, pick_palette
 from dalal.core.agent import Agent
 from dalal.core.context import ADMIN_NOTE, NO_ADMIN_NOTE, Session
-from dalal.core.events import AgentEvent, SecurityAlert, ToolRequested, ToolStarted
+from dalal.core.events import AgentEvent, Compacted, SecurityAlert, ToolRequested, ToolStarted
 from dalal.core.guard import Guard
+from dalal.core.messages import Usage
 from dalal.core.permissions import Mode, PermissionPolicy
 from dalal.core.ports import Decision, ModelInfo, ProviderError, ToolRequest, ToolSource
-from dalal.mcp.lookup import CALL, LOOK_UP, unwrap
+from dalal.mcp.lookup import CALL, LOOK_UP, LooksUp, size, unwrap
 from dalal.mcp.manager import McpManager, ServerStatus
 from dalal.plugins.loader import Plugins
 from dalal.providers import ModelProvider
@@ -82,17 +85,19 @@ from dalal.scheduler.store import Run, ScheduleError, Task, TaskStore
 from dalal.scheduler.tool import NAME as SCHEDULER
 from dalal.scheduler.tool import SchedulerArgs
 from dalal.scheduler.when import countdown
+from dalal.security.classifier import set_guard
 from dalal.security.log import SecurityLog
 from dalal.skills.loader import Skill
 from dalal.skills.tool import skill_text
 from dalal.storage.about import About, workspace_folder
 from dalal.storage.admin import AdminTools
-from dalal.storage.config import ConfigError, ServerConfig, Settings, change
+from dalal.storage.config import ConfigError, SecuritySettings, ServerConfig, Settings, change
 from dalal.storage.secrets import SecretStoreError, server_account
 from dalal.storage.sessions import SessionError, SessionInfo, SessionStore
 from dalal.tools import UNDOABLE
 from dalal.tools.memory import NAME as REMEMBER
 from dalal.tools.memory import MemoryArgs
+from dalal.tools.on_demand import ON_DEMAND, OnDemand
 from dalal.tools.undo import UndoLog
 
 ProviderFactory = Callable[[Settings], ModelProvider]
@@ -183,9 +188,9 @@ class ConsoleApprover:
                 ]
             elif request.can_remember:
                 exact = request.check.session_key.startswith("shell:")
-                scope = "this exact command" if exact else safe_text(request.name)
-                if request.name in {OPEN, ACT}:
-                    scope = f"{request.name} on {request.check.session_key.partition(':')[2]}"
+                scope = "this exact command" if exact else safe_text(request.tool)
+                if request.tool in {OPEN, ACT}:
+                    scope = f"{request.tool} on {request.check.session_key.partition(':')[2]}"
                 choices.append(
                     Choice(Decision.ALWAYS_SESSION, "Always", f"{scope}, this session", key="a")
                 )
@@ -261,11 +266,13 @@ class Repl:
         undo: UndoLog | None = None,
         recipes: Sequence[RecipeFile] = (),
         plugins: Plugins | None = None,
+        tools_off: set[str] | None = None,
     ) -> None:
         self.console = console
         self.settings = settings
         self.folder = folder
         self.tools = tools
+        self._tools_off = tools_off if tools_off is not None else set()
         self.commands = commands
         self.skills = {skill.name: skill for skill in skills}
         self.recipes = recipes
@@ -280,13 +287,17 @@ class Repl:
         self.about = about or About(workspace_folder(), redact)
         self.browser = browser
         self.security_log = security_log or SecurityLog(folder / "security.log", redact)
+        self._day: date | None = None
+        """The day that the model was told, in this chat."""
         self._remarks: list[str] = []
         """Things the model has to know, sent along with the next message."""
         self._save_failed = False
         self._loaded_skills: list[Skill] = []
         self._make_provider = make_provider
         self._redact = redact
-        self._animate = animate
+        self._can_animate = animate
+        """The terminal can, and `--no-anim` was not given."""
+        self._animate = animate = animate and settings.animations
         self._env = env
         self.palette: Palette = pick_palette(settings.theme, env)
         self.glyphs: Glyphs = pick_glyphs(console.encoding)
@@ -297,9 +308,11 @@ class Repl:
         path = setup.config_path if setup else folder / "config.yaml"
         self.admin_tools = AdminTools(path.with_name("admin-tools.json"), self._origin)
         self.provider = make_provider(settings)
+        self.view = OnDemand(tools, low=settings.tokens == "low")
+        """What the model sees of the tools."""
         self.agent = Agent(
             self.provider,
-            tools,
+            [self.view],
             ConsoleApprover(self),
             PermissionPolicy(settings.mode, always=self.admin_tools.allows),
             system=system,
@@ -559,6 +572,9 @@ class Repl:
         """Send a message to the model, whatever it starts with."""
         parts = [skill_text(skill) for skill in self._loaded_skills]
         self._loaded_skills.clear()
+        if self._day != (today := date.today()):
+            self._day = today
+            self._remarks.append(day_note(today))
         request = "\n\n".join([*parts, text, *self._remarks])
         self._remarks.clear()
         self.undo.begin(typed_part(text), self.session.id)
@@ -584,12 +600,16 @@ class Repl:
             async with contextlib.aclosing(events):
                 async for event in events:
                     self._renderer.handle(event)
+                    if isinstance(event, Compacted):
+                        self._day = None  # the summary may leave it out
                     if isinstance(event, SecurityAlert):
                         self.security_log.add(event)
                     if isinstance(event, ToolRequested) and event.name == CALL:
                         names[event.call_id] = unwrap(event.args)[0]
-                    if isinstance(event, ToolStarted) and event.name not in UNDOABLE:
-                        self.undo.used(names.get(event.call_id, event.name))
+                    if isinstance(event, ToolStarted):
+                        used = names.get(event.call_id, event.name)
+                        if used not in UNDOABLE or (event.name == CALL and used not in ON_DEMAND):
+                            self.undo.used(used)
                     problems += await self.plugins.publish(event)
         finally:
             self._stop_watching()
@@ -711,6 +731,7 @@ class Repl:
     def new_session(self) -> None:
         self._loaded_skills.clear()
         self._remarks.clear()
+        self._day = None
         self.session = Session()
         self.agent.policy.forget_all()
 
@@ -771,11 +792,31 @@ class Repl:
     def setup(self) -> Setup:
         """The questions of `dalal configure`, with their effect on this chat."""
         assert self._setup is not None
-        return replace(self._setup, palette=self.palette, prompts=self.prompts, chat=self)
+        return replace(
+            self._setup,
+            palette=self.palette,
+            prompts=self.prompts,
+            chat=self,
+            animate=self._animate,
+        )
 
     @property
     def has_history(self) -> bool:
         return bool(self.session.messages)
+
+    @property
+    def used(self) -> Usage:
+        return self.session.total_usage
+
+    async def size_of_request(self) -> int:
+        # Servers may take long to start, and nobody should have to wait for them here.
+        slow = self.mcp.starting > 0
+        view = OnDemand([t for t in self.tools if not (slow and isinstance(t, LooksUp))])
+        view.low = self.view.low
+        return len(self.agent.system) + size([s for s in await view.list_tools() if s.listed])
+
+    def use_security(self, saved: SecuritySettings) -> None:
+        set_guard(self.agent.guard, saved)
 
     def forget_reasoning(self) -> None:
         self.session.forget_reasoning()
@@ -790,15 +831,31 @@ class Repl:
             self.agent.context_window = settings.context_window
             await old.aclose()
         self.settings = settings
+        self.view.low = settings.tokens == "low"
+        self.agent.max_turns = settings.max_turns
+        self._animate = self._can_animate and settings.animations
+        self.planner.animate = self.desk.animate = self._animate
+        if isinstance(self.prompts, TerminalPrompts):
+            self.prompts.animate = self._animate
         policy = self.agent.policy
         if (policy.mode is Mode.ADMIN) != (settings.mode is Mode.ADMIN):
             self.remark(ADMIN_NOTE if settings.mode is Mode.ADMIN else NO_ADMIN_NOTE)
             policy.everything = False
         policy.mode = settings.mode
+        if "disabled_tools" in changes:
+            self._turn_off(set(settings.disabled_tools))
         if "theme" in changes:
             self.palette = pick_palette(settings.theme, self._env)
             self.console.pop_theme()
             self.console.push_theme(self.palette.rich())
+
+    def _turn_off(self, tools: set[str]) -> None:
+        off, on = tools - self._tools_off, self._tools_off - tools
+        self._tools_off.clear()
+        self._tools_off.update(tools)
+        said = [f"{', '.join(sorted(t))} {state}" for t, state in ((off, "off"), (on, "on")) if t]
+        if said:  # the system prompt may still speak of them
+            self.remark(f"the user turned these tools {' and '.join(said)}.")
 
     async def start_server(self, name: str, config: ServerConfig) -> ServerStatus:
         """Start it, or start it again."""

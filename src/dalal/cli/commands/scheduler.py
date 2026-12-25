@@ -133,7 +133,7 @@ class Planner:
         self._folder = folder
         self._look = look
         self._tools = tools
-        self._animate = animate
+        self.animate = animate
         self._clock = clock
 
     # --- commands ---
@@ -164,7 +164,7 @@ class Planner:
 
     async def menu(self) -> None:
         palette, glyphs = self._look()
-        show_heading(self._console, palette, glyphs, "SCHEDULER", animate=self._animate)
+        show_heading(self._console, palette, glyphs, "SCHEDULER", animate=self.animate)
         await self._show_board(self._store.list())
         while True:
             tasks = self._store.list()
@@ -210,7 +210,7 @@ class Planner:
         tasks = [t for t in self._store.list() if active is None or t.active is active]
         palette, glyphs = self._look()
         title = "SCHEDULER" if active is None else "ACTIVE" if active else "INACTIVE"
-        show_heading(self._console, palette, glyphs, title, animate=self._animate)
+        show_heading(self._console, palette, glyphs, title, animate=self.animate)
         await self._show_board(tasks, "" if active is None else "active" if active else "inactive")
 
     async def _show_board(self, tasks: Sequence[Task], kind: str = "") -> None:
@@ -751,10 +751,10 @@ class Planner:
     def _show(self, what: RenderableType, style: str = "") -> None:
         palette, glyphs = self._look()
         tint = {"warning": palette.warning, "error": palette.error}.get(style)
-        reveal(self._console, what, palette, glyphs, animate=self._animate, tint=tint)
+        reveal(self._console, what, palette, glyphs, animate=self.animate, tint=tint)
 
     async def _play(self, frame: Callable[[float], RenderableType], seconds: float) -> None:
-        if self._animate:
+        if self.animate:
             await play(self._console, frame, seconds)
         else:
             self._console.print(frame(1.0))

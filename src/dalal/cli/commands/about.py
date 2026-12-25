@@ -75,9 +75,13 @@ async def _menu(setup: Setup, about: About) -> None:
     while True:
         known, facts = about.details(), about.facts()
         choices: list[Choice[Callable[[Setup, About], Awaitable[None]] | None]] = [
-            Choice(_edit, "Your details", f"{len(known)} saved" if known else "name, email, links"),
-            Choice(_soul, *_text_row(about, SOUL)),
-            Choice(_rules, *_text_row(about, RULES)),
+            Choice(
+                edit_details,
+                "Your details",
+                f"{len(known)} saved" if known else "name, email, links",
+            ),
+            Choice(edit_tone, *_text_row(about, SOUL)),
+            Choice(edit_rules, *_text_row(about, RULES)),
             Choice(_add_fact, "Remember something", "for all later chats"),
         ]
         if facts:
@@ -122,7 +126,7 @@ def show(setup: Setup, about: About) -> None:
         )
 
 
-async def _edit(setup: Setup, about: About) -> None:
+async def edit_details(setup: Setup, about: About) -> None:
     """One detail after the other, until the user is done."""
     while True:
         known = {d.label: d.value for d in about.details()}
@@ -152,12 +156,24 @@ def _set(setup: Setup, about: About, label: str, value: str) -> None:
     _done(setup, text, f"the user changed what you know about them. {text}.")
 
 
-async def _soul(setup: Setup, about: About) -> None:
+async def edit_tone(setup: Setup, about: About) -> None:
     await _change_text(setup, about, SOUL)
 
 
-async def _rules(setup: Setup, about: About) -> None:
+async def edit_rules(setup: Setup, about: About) -> None:
     await _change_text(setup, about, RULES)
+
+
+async def edit_memory(setup: Setup, about: About) -> None:
+    """Add something that is remembered, or take something out."""
+    if not about.facts():
+        await _add_fact(setup, about)
+        return
+    steps: list[Choice[Callable[[Setup, About], Awaitable[None]]]] = [
+        Choice(_add_fact, "Remember something"),
+        Choice(_forget, "Forget something"),
+    ]
+    await (await setup.prompts.select("Memory", steps))(setup, about)
 
 
 async def _change_text(setup: Setup, about: About, name: str) -> None:

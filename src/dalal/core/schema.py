@@ -8,6 +8,9 @@ _NAMED = ("properties", "patternProperties", "$defs", "definitions", "dependentS
 _LISTS = ("anyOf", "oneOf", "allOf", "prefixItems")
 _SINGLE = ("items", "additionalProperties", "not", "if", "then", "else", "contains")
 _NULL = {"type": "null"}
+_CHECKED = ("minLength", "maxLength")
+"""Limits that a model keeps anyway, or is told about when it does not."""
+_BARE = ("type", "enum", "items", "default", "minimum", "maximum")
 
 
 def slim(schema: dict[str, Any]) -> dict[str, Any]:
@@ -36,6 +39,29 @@ def slim(schema: dict[str, Any]) -> dict[str, Any]:
             n: s if n in needed or not isinstance(s, dict) else _without_null(s)
             for n, s in properties.items()
         }
+    return result
+
+
+def brief(schema: dict[str, Any]) -> dict[str, Any]:
+    """A copy without what the model need not know, for tools that check their own arguments."""
+    result = {k: v for k, v in schema.items() if (k, v) != ("additionalProperties", False)}
+    if isinstance(properties := result.get("properties"), dict):
+        result["properties"] = {
+            name: {k: v for k, v in one.items() if k not in _CHECKED and (k, v) != ("default", "")}
+            if isinstance(one, dict)
+            else one
+            for name, one in properties.items()
+        }
+    return result
+
+
+def bare(schema: dict[str, Any]) -> dict[str, Any]:
+    """Like `brief`, and without descriptions: only what the arguments are called and may be."""
+    result = brief(schema)
+    result["properties"] = {
+        name: {k: v for k, v in one.items() if k in _BARE}
+        for name, one in result.get("properties", {}).items()
+    }
     return result
 
 

@@ -58,7 +58,7 @@ PROJECT_CONFIG = Path(".dalal") / "config.yaml"
 
 _ENV_PREFIX = "DALAL_"
 _ENV_KEYS = (
-    *("provider", "model", "mode", "max_turns", "theme"),
+    *("provider", "model", "mode", "max_turns", "theme", "tokens", "animations"),
     *("base_url", "api", "api_key_env", "max_tokens", "context_window"),
 )
 # These describe one provider, so they do not carry over when a layer picks another.
@@ -187,16 +187,41 @@ class ResearchSettings(BaseModel):
     words: int = Field(default=1_500, ge=200, le=10_000)
 
 
+ToolName = Literal[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "search",
+    "shell",
+    "web_search",
+    "web_open",
+    "web_look",
+    "web_act",
+    "scheduler",
+    "remember",
+    "research",
+]
+"""Built-in tools that the user can turn off."""
+
+
 class Settings(Profile):
     mode: Mode = Mode.SMART
     max_turns: int = Field(default=40, ge=1)
     theme: Literal["auto", "dark", "light"] = "auto"
+    tokens: Literal["normal", "low"] = "normal"
+    """How much a chat tells the model about its tools with every request."""
+    animations: bool = True
+    """Off is calmer, and better over a slow connection. `--no-anim` does it once."""
     profiles: dict[str, Profile] = Field(default_factory=dict)
     """Models to switch between. Read only from the user's own config, see `read_profiles`."""
     extensions: dict[str, ServerConfig] = Field(default_factory=dict)
     """MCP servers by name."""
     disabled_plugins: list[str] = Field(default_factory=list)
     """Read only from the user's own config: a project cannot turn plugins on or off."""
+
+    disabled_tools: list[ToolName] = Field(default_factory=list)
+    """Built-in tools that the model does not get. Read only from the user's own config."""
 
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     """Read only from the user's own config, see `read_browser`."""

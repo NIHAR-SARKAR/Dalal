@@ -16,10 +16,18 @@ from dalal.cli.effects import reveal
 from dalal.cli.prompts import Choice, Prompts, show_heading
 from dalal.cli.render import safe_text
 from dalal.cli.theme import Glyphs, Palette
+from dalal.core.messages import Usage
 from dalal.core.ports import ToolSpec
 from dalal.mcp.manager import ServerStatus
 from dalal.providers import ModelProvider
-from dalal.storage.config import ServerConfig, Settings, merge, read_config, save_user_config
+from dalal.storage.config import (
+    SecuritySettings,
+    ServerConfig,
+    Settings,
+    merge,
+    read_config,
+    save_user_config,
+)
 from dalal.storage.keyfile import NAME, KeyFile
 from dalal.storage.secrets import SecretStore
 
@@ -50,12 +58,25 @@ class Chat(Protocol):
     def mcp(self) -> Servers: ...
     @property
     def has_history(self) -> bool: ...
+    @property
+    def used(self) -> Usage:
+        """The tokens of this chat so far."""
+        ...
+
     def remark(self, text: str) -> None:
         """Tell the model something with the next message."""
         ...
 
     async def use(self, changes: Mapping[str, Any]) -> None:
         """Change settings. Raises ConfigError, and then changes nothing."""
+        ...
+
+    async def size_of_request(self) -> int:
+        """About how many characters go with every message before it says anything."""
+        ...
+
+    def use_security(self, saved: SecuritySettings) -> None:
+        """Make the security check follow the settings at once."""
         ...
 
     def forget_reasoning(self) -> None:
@@ -119,9 +140,15 @@ class Setup:
         choices = [Choice(False, "This chat only"), Choice(True, "This chat and new ones")]
         return await self.prompts.select("Use it for", choices, help=help)
 
-    async def save(self, changes: Mapping[str, Any], what: str) -> None:
-        """Change settings. In a chat they apply at once, and the user says for how long."""
-        always = await self.ask_scope()
+    async def save(
+        self, changes: Mapping[str, Any], what: str, *, always: bool | None = None
+    ) -> None:
+        """Change settings. In a chat they apply at once, and the user says for how long.
+
+        `always` is the answer if the user was asked already.
+        """
+        if always is None:
+            always = await self.ask_scope()
         if self.chat is not None:
             await self.chat.use(changes)
             self.palette = self.chat.palette

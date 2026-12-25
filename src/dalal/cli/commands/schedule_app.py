@@ -23,6 +23,7 @@ from dalal.cli.render import safe_text
 from dalal.cli.schedule_view import SECONDS, board, result_panel, state_text
 from dalal.cli.startup import (
     browser_tools,
+    can_animate,
     config_path,
     fail,
     installed_plugins,
@@ -85,7 +86,7 @@ def add(
 def run(no_anim: NoAnim = False) -> None:
     """Keep running tasks when they are due, without a chat, until Ctrl+C."""
     console, palette, glyphs = _look()
-    animate = not no_anim and console.is_terminal and not console.is_dumb_terminal
+    animate = can_animate(console, not no_anim)
     station = _Station(console, palette, glyphs, animate=animate)
     try:
         asyncio.run(station.run())
@@ -122,7 +123,7 @@ def _with_planner(work: Callable[[Planner], Awaitable[None]], *, animate: bool) 
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise fail("This asks questions, so it needs a terminal. See also `dalal scheduler list`.")
     console, palette, glyphs = _look()
-    animate = animate and not console.is_dumb_terminal
+    animate = can_animate(console, animate)
     plugins = installed_plugins(console)
 
     async def start() -> None:
@@ -163,7 +164,9 @@ def _planner(
             *([research_spec()] if web.on else []),
             *await PluginTools(plugins.tools).list_tools(),
         ]
-        servers = cfg.merge(cfg.read_config(config_path())).extensions
+        saved = cfg.merge(cfg.read_config(config_path()))
+        single = [spec for spec in single if spec.name not in saved.disabled_tools]
+        servers = saved.extensions
         on = {name: server for name, server in servers.items() if server.enabled}
         if on and not mcp.known:
             with busy(console, palette, glyphs, "Starting MCP servers", animate=animate):

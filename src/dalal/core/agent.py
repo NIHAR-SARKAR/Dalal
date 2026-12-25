@@ -90,8 +90,8 @@ class Agent:
         self.context_window = context_window
         self._sources = tuple(tools)
         self._approver = approver
-        self._system = redact(system)
-        self._max_turns = max_turns
+        self.system = redact(system)
+        self.max_turns = max_turns
         self._redact = redact
         self._cancel = asyncio.Event()
         self._running = False
@@ -114,9 +114,9 @@ class Agent:
             reason = FinishReason.MAX_TURNS
             try:
                 specs, owners = await self._interruptible(self._collect_tools())
-                session.use_prefix(_digest(self._system, specs))
+                session.use_prefix(_digest(self.system, specs))
                 may_compact = True
-                for _ in range(self._max_turns):
+                for _ in range(self.max_turns):
                     if may_compact and session.needs_compaction(self.context_window):
                         try:
                             for note in await self._compact(session, specs, continuing=True):
@@ -151,7 +151,7 @@ class Agent:
                         async for tool_event in tool_events:
                             yield tool_event
                 else:
-                    yield Error(message=f"Stopped after {self._max_turns} steps in one turn.")
+                    yield Error(message=f"Stopped after {self.max_turns} steps in one turn.")
             except _Cancelled:
                 reason = FinishReason.CANCELLED
             except ProviderError as exc:
@@ -172,7 +172,7 @@ class Agent:
             reason = FinishReason.COMPLETED
             try:
                 specs, _ = await self._interruptible(self._collect_tools())
-                session.use_prefix(_digest(self._system, specs))
+                session.use_prefix(_digest(self.system, specs))
                 for event in await self._compact(session, specs, continuing=False):
                     yield event
             except _Cancelled:
@@ -202,7 +202,7 @@ class Agent:
 
     async def _summarise(self, messages: list[Message], specs: list[ToolSpec]) -> tuple[str, Usage]:
         request = [*messages, Message.user(SUMMARY_REQUEST)]
-        stream = self.provider.stream(self._system, request, specs, allow_tools=False)
+        stream = self.provider.stream(self.system, request, specs, allow_tools=False)
         completed: ProviderCompleted | None = None
         try:
             async for event in stream:
@@ -222,7 +222,8 @@ class Agent:
             for spec in await source.list_tools():
                 if spec.name not in owners:
                     owners[spec.name] = source
-                    specs.append(spec)
+                    if spec.listed:
+                        specs.append(spec)
         return specs, owners
 
     async def _reply(
@@ -237,7 +238,7 @@ class Agent:
         seen: list[str] = []
         stored = False
         stream = self.provider.stream(
-            self._system,
+            self.system,
             list(session.messages),
             specs,
             allow_tools=self.policy.mode is not Mode.CHAT,

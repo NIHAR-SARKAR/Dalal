@@ -7,11 +7,13 @@ The format is that of Hugging Face, which many models and small servers of your 
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable
 from typing import Any
 
-from dalal.core.guard import ClassifierError
+from dalal.core.guard import ClassifierError, Guard
 from dalal.loading import finished, in_background
+from dalal.storage.config import SecuritySettings
 
 _SECONDS = 15
 _PART_CHARS = 1_800
@@ -88,3 +90,15 @@ def read_answer(data: Any) -> float:
     if label in _HARMLESS:
         return 1 - score
     raise ValueError(f"unknown label {label[:40]!r}")
+
+
+def set_guard(guard: Guard, saved: SecuritySettings) -> Guard:
+    """Make the check follow the settings, also in the middle of a chat."""
+    guard.enabled, guard.threshold = saved.enabled, saved.threshold
+    variable = saved.classifier_key_env
+    guard.classifier = (
+        HttpClassifier(saved.classifier_url, lambda: os.environ.get(variable, ""))
+        if saved.classifier_url
+        else None
+    )
+    return guard

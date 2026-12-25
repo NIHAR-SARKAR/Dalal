@@ -100,7 +100,8 @@ Dalal ticks `research` for you when the request asks for one. Or choose `/schedu
 | Rounds at most | 3 | 1 to 10 |
 | Words in the report | 1,500 | 200 to 10,000, without the list of sources |
 
-They are for new researches, and you can change them for each one before it starts. In `config.yaml`:
+They are for new researches, and you can change them for each one before it starts. Choose them in the tab Chat of
+`/configure`, with `/research settings`, or in `config.yaml`:
 
 ```yaml
 research: {format: md, rounds: 3, words: 1500}

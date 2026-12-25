@@ -542,7 +542,8 @@ async def test_the_model_can_only_propose(store: TaskStore) -> None:
 async def test_in_a_chat(store: TaskStore, monkeypatch: pytest.MonkeyPatch) -> None:
     tools = SchedulerTools()
     assert await tools.list_tools() == []  # nobody could confirm
-    proposal = call("scheduler", action="add", request="stretch", when="in 20 minutes")
+    plan = {"action": "add", "request": "stretch", "when": "in 20 minutes"}
+    proposal = call(CALL, name="scheduler", arguments=plan)  # a chat only names this tool
     rig = Rig(reply("", proposal), reply("Planned."), tools=tools, answers=("y",))
     tools.arrange = rig.repl.arrange
     shown = await rig.send("remind me in 20 minutes to stretch")

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -23,7 +24,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote_plus, urldefrag, urlsplit
 
 from dalal.browser.driver import BrowserError, driver_folder, find_browser, use_driver
-from dalal.browser.search import Hit, search_service
+from dalal.browser.duckduckgo import LONGEST, search_duckduckgo
+from dalal.browser.search import Hit, NothingFound, search_service
 from dalal.loading import finished, in_background
 from dalal.storage.keyfile import SIGN_INS
 from dalal.tools.shell import clean_env
@@ -39,6 +41,9 @@ _ACT_MS = 10_000
 _SETTLE_MS = 3_000
 _SAVE_SECONDS = 2.0
 _TAB_SECONDS = 5.0
+_SEARCH_GAP = 2.0
+_SECOND_SECONDS = 600.0
+"""How long searches go to Exa after DuckDuckGo failed."""
 """A busy computer can take long to open a tab."""
 _URL = re.compile(r"https?://[^\s<>\"'`)\]]+", re.IGNORECASE)
 _REF = re.compile(r"(?:f\d+)?e\d+")
@@ -96,6 +101,10 @@ class Browser:
         self.data = data
         self.visible = visible
         self.search_url = search_url
+        self._searching = asyncio.Lock()
+        self._next_search = 0.0
+        self._second_until = 0.0
+        self._first_problem = ""
         self._program = program
         self._hidden_env = hidden_env  # may grow when the chat switches to another model
         self._seen: set[str] = set()
@@ -157,9 +166,38 @@ class Browser:
         if self.search_url:
             hits = await self._search_page(query, count)
         else:
-            hits = await search_service(query, count)
+            hits = await self._search_services(query, count)
         self._note(hit.url for hit in hits)
         return hits
+
+    async def _search_services(self, query: str, count: int) -> list[Hit]:
+        """DuckDuckGo, or Exa for long searches, and for a while if DuckDuckGo fails."""
+        if len(query) > LONGEST:
+            try:
+                return await search_service(query, count)
+            except NothingFound:
+                raise
+            except BrowserError as exc:
+                raise BrowserError(f"{exc} Search again with at most 8 words.") from exc
+        async with self._searching:  # many searches at once are refused, so each waits its turn
+            if time.monotonic() >= self._second_until:
+                await asyncio.sleep(self._next_search - time.monotonic())
+                try:
+                    return await search_duckduckgo(query, count)
+                except NothingFound:
+                    raise
+                except BrowserError as exc:
+                    self._first_problem = str(exc)
+                    self._second_until = time.monotonic() + _SECOND_SECONDS
+                finally:
+                    self._next_search = time.monotonic() + _SEARCH_GAP
+        try:
+            return await search_service(query, count)
+        except NothingFound:
+            raise
+        except BrowserError as exc:
+            self._second_until = 0.0
+            raise BrowserError(f"{self._first_problem} {exc}") from exc
 
     async def _search_page(self, query: str, count: int) -> list[Hit]:
         async with self._ready() as page:

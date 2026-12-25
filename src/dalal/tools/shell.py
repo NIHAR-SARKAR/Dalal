@@ -87,15 +87,14 @@ class Shell(Tool[ShellArgs]):
         others = [name for name, path in self._programs.items() if shell_label(path) != usual]
         units = "[math]::Round(X / 1GB, 1)" if is_powershell(self.shell) else "options such as -h"
         return (
-            f"Run a command on this computer with {usual}, in the working folder, and return its "
-            "output and exit code. Use it for whatever no other tool does: look at or change the "
-            "system, start programs, install something. Dalal asks the user before each command, "
-            "so do not ask in words. You calculate badly, so sizes must come out of the command in "
-            f"the unit you will write, with {units}. "
+            f"Run a command with {usual} in the working folder. Returns its output and exit code. "
+            "Use it for whatever no other tool does: look at or change the system, start programs, "
+            "install something. Dalal asks the user first, so do not ask in words. Let the command "
+            f"calculate sizes in the unit you will write, with {units}. "
             + (f"`program` can also be: {', '.join(others)}. " if others else "")
             + ("It does not know && and ||: use ; or if ($?). " if usual.endswith("5.1") else "")
-            + "Each call starts a new shell, and there is no keyboard input. "
-            "Send the output of anything left running in the background to a file."
+            + "Each call is a new shell without keyboard input. "
+            "Send the output of background programs to a file."
         )
 
     def session_key(self, args: ShellArgs) -> str:

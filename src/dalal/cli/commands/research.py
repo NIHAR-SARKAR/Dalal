@@ -96,6 +96,48 @@ class _Unseen:
     def step(self, step: Step, research: Research) -> None: ...
 
 
+async def ask_plan(prompts: Prompts, plan: Plan) -> Plan:
+    def number(low: int, high: int) -> Callable[[str], str | None]:
+        def check(text: str) -> str | None:
+            good = text.isdecimal() and low <= int(text) <= high
+            return None if good else f"A number from {low} to {high}."
+
+        return check
+
+    rounds = await prompts.text(
+        "How many rounds at most?",
+        help="Each one searches again for what is missing or not confirmed. It stops earlier "
+        "when all questions have a good answer.",
+        default=str(plan.rounds),
+        check=number(1, MAX_ROUNDS),
+    )
+    words = await prompts.text(
+        "How many words may the report have?",
+        help="The list of sources does not count.",
+        default=str(plan.words),
+        check=number(MIN_WORDS, MAX_WORDS),
+    )
+    format = await ask_format(prompts, plan.format)
+    return Plan(rounds=int(rounds), words=int(words), format=format)
+
+
+async def ask_format(prompts: Prompts, default: Format) -> Format:
+    choices = [Choice(value, label) for value, label in _FORMATS.items()]
+    return await prompts.select("Which format?", choices, default=default)
+
+
+def saved_plan(config_path: Path) -> Plan:
+    """What a new research starts with."""
+    return Plan.model_validate(read_research(config_path).model_dump())
+
+
+async def ask_defaults(prompts: Prompts, config_path: Path) -> str:
+    """Change what new ones start with. Returns what to tell the user."""
+    plan = await ask_plan(prompts, saved_plan(config_path))
+    save_user_config(config_path, {"research": plan.model_dump()})
+    return f"Saved for new researches: {plan_text(plan)}."
+
+
 class ResearchDesk:
     def __init__(
         self,
@@ -124,7 +166,7 @@ class ResearchDesk:
         self._config_path = config_path
         self._look = look
         self._engine = engine
-        self._animate = animate
+        self.animate = animate
         self._keys = keys
         self._on_done = on_done
         self._name = name
@@ -158,7 +200,7 @@ class ResearchDesk:
 
     async def menu(self) -> None:
         palette, glyphs = self._look()
-        show_heading(self._console, palette, glyphs, "RESEARCH", animate=self._animate)
+        show_heading(self._console, palette, glyphs, "RESEARCH", animate=self.animate)
         while True:
             now = self._clock()
             old = self._store.list(archived=True)
@@ -251,7 +293,7 @@ class ResearchDesk:
         return self._store.add(topic, description, plan, self._clock())
 
     def _defaults(self) -> Plan:
-        return Plan.model_validate(read_research(self._config_path).model_dump())
+        return saved_plan(self._config_path)
 
     async def _confirmed(self, topic: str, description: str, plan: Plan) -> Research | None:
         """Show what will happen, and let the user change it. None if it does not start now."""
@@ -272,7 +314,7 @@ class ResearchDesk:
             if picked == "no":
                 return None
             if picked == "change":
-                plan = await self._ask_plan(plan)
+                plan = await ask_plan(self._prompts, plan)
                 continue
             research = self._store.add(topic, description, plan, self._clock())
             if picked == "start":
@@ -280,38 +322,8 @@ class ResearchDesk:
             self._note(f"Saved. {self._name} resume starts it.", "primary")
             return None
 
-    async def _ask_plan(self, plan: Plan) -> Plan:
-        def number(low: int, high: int) -> Callable[[str], str | None]:
-            def check(text: str) -> str | None:
-                good = text.isdecimal() and low <= int(text) <= high
-                return None if good else f"A number from {low} to {high}."
-
-            return check
-
-        rounds = await self._prompts.text(
-            "How many rounds at most?",
-            help="Each one searches again for what is missing or not confirmed. It stops earlier "
-            "when all questions have a good answer.",
-            default=str(plan.rounds),
-            check=number(1, MAX_ROUNDS),
-        )
-        words = await self._prompts.text(
-            "How many words may the report have?",
-            help="The list of sources does not count.",
-            default=str(plan.words),
-            check=number(MIN_WORDS, MAX_WORDS),
-        )
-        format = await self._ask_format(plan.format)
-        return Plan(rounds=int(rounds), words=int(words), format=format)
-
-    async def _ask_format(self, default: Format) -> Format:
-        choices = [Choice(value, label) for value, label in _FORMATS.items()]
-        return await self._prompts.select("Which format?", choices, default=default)
-
     async def settings(self) -> None:
-        plan = await self._ask_plan(self._defaults())
-        save_user_config(self._config_path, {"research": plan.model_dump()})
-        self._note(f"Saved for new researches: {plan_text(plan)}.", "primary")
+        self._note(await ask_defaults(self._prompts, self._config_path), "primary")
 
     def _settings_text(self) -> str:
         return plan_text(self._defaults())
@@ -385,7 +397,7 @@ class ResearchDesk:
         hint = "Esc pauses it" if self._keys else "Ctrl+C pauses it"
         screen = Screen(
             *(self._console, palette, glyphs, research),
-            animate=self._animate,
+            animate=self.animate,
             hint=hint,
             on_alert=engine.on_alert,
         )
@@ -425,7 +437,7 @@ class ResearchDesk:
         path = self.write(done, done.plan.format)
         self._console.print()
         self._show(result_panel(done, palette, glyphs))
-        await show_summary(self._console, palette, glyphs, done, animate=self._animate)
+        await show_summary(self._console, palette, glyphs, done, animate=self.animate)
         self._note(f"The whole report: {path}", "primary")
         if used.context_tokens:  # it was stopped before, and the card counts all its runs
             self._note(f"This time: {describe_usage(done.state.usage.since(used))}")
@@ -540,7 +552,7 @@ class ResearchDesk:
         return path
 
     async def _ask_export(self, research: Research) -> None:
-        format = await self._ask_format(research.plan.format)
+        format = await ask_format(self._prompts, research.plan.format)
         where = await self._prompts.text(
             "Where to?", help="A folder, or a new file.", default=str(self._reports)
         )
@@ -595,7 +607,7 @@ class ResearchDesk:
 
     def _show(self, what: RenderableType) -> None:
         palette, glyphs = self._look()
-        reveal(self._console, what, palette, glyphs, animate=self._animate)
+        reveal(self._console, what, palette, glyphs, animate=self.animate)
 
     def _note(self, text: str, style: str = "muted") -> None:
         palette, glyphs = self._look()
@@ -603,7 +615,7 @@ class ResearchDesk:
         body = "" if style == "primary" else style
         line = Text.assemble((f"  {mark} ", style), (safe_text(text, strip_colours=True), body))
         tint = {"warning": palette.warning, "error": palette.error}.get(style)
-        reveal(self._console, line, palette, glyphs, animate=self._animate, tint=tint)
+        reveal(self._console, line, palette, glyphs, animate=self.animate, tint=tint)
 
 
 def void(_: object) -> None:

@@ -15,6 +15,7 @@ from dalal.cli.commands.research import Engine, ResearchDesk, research_web
 from dalal.cli.prompts import Cancelled, TerminalPrompts
 from dalal.cli.startup import (
     Runtime,
+    can_animate,
     config_path,
     fail,
     installed_plugins,
@@ -180,7 +181,7 @@ def _with_desk(work: Callable[[ResearchDesk], Awaitable[None]], *, animate: bool
     console = make_console(theme)
     palette, glyphs = pick_palette(theme, os.environ), pick_glyphs(console.encoding)
     console.push_theme(palette.rich())
-    animate = animate and console.is_terminal and not console.is_dumb_terminal
+    animate = can_animate(console, animate)
     asks = sys.stdin.isatty() and console.is_terminal
     prompts = TerminalPrompts(console, lambda: palette, glyphs, animate=animate)
     opened: list[tuple[Runtime, ModelProvider]] = []

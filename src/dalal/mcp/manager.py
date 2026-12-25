@@ -15,7 +15,7 @@ from typing import IO, TYPE_CHECKING, Any, Literal
 
 from dalal.core.ports import ToolCheck, ToolResult, ToolSource, ToolSpec
 from dalal.loading import finished, in_background
-from dalal.mcp.lookup import FEW_CHARS, ToolLookup, size
+from dalal.mcp.lookup import FEW_CHARS, LooksUp, ToolLookup, size
 from dalal.storage.config import ServerConfig, StdioServer
 
 if TYPE_CHECKING:
@@ -283,8 +283,9 @@ def on_demand(config: ServerConfig, tools: Sequence[ToolSpec]) -> bool:
     return config.tool_details == "on_demand"
 
 
-class _ServerTools:
+class _ServerTools(LooksUp):
     def __init__(self, manager: McpManager) -> None:
+        super().__init__()
         self._manager = manager
         self._owners: dict[str, ToolSource] = {}
 
@@ -292,7 +293,7 @@ class _ServerTools:
         await self._manager.wait()
         self._owners.clear()
         specs = []
-        lookup = ToolLookup()
+        lookup = self.lookup = ToolLookup()
         for source, config in self._manager.configured():
             tools = await source.list_tools()
             if on_demand(config, tools):

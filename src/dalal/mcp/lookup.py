@@ -1,11 +1,14 @@
-"""Two small tools that stand for many MCP tools, whose descriptions would go with every request.
+"""Two small tools that stand for many others, whose descriptions would go with every request.
 
-The model sees only the names. It asks for the details of a tool when it needs that tool, and then
-calls it through `mcp_call`. The two never change, so neither does the list of tools of a chat.
+They stand for the tools of large MCP servers, and in a chat also for some of Dalal's own
+(`tools/on_demand.py`). The model sees only the names. It asks for the details of a
+tool when it needs that tool, and then calls it through `mcp_call`. The two never change, so neither
+does the list of tools of a chat.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,31 +36,47 @@ def size(specs: Sequence[ToolSpec]) -> int:
 
 
 class ToolLookup:
-    """Implements ToolSource for the tools of several servers."""
+    """Implements ToolSource for the tools of several servers, and for some of Dalal's own."""
 
     def __init__(self) -> None:
         self._specs: dict[str, ToolSpec] = {}
         self._owners: dict[str, ToolSource] = {}
+        self._about: dict[str, str] = {}
+        """A few words about Dalal's own tools, whose names alone do not say enough."""
 
-    def add(self, source: ToolSource, specs: Sequence[ToolSpec]) -> None:
+    def add(self, source: ToolSource, specs: Sequence[ToolSpec], about: str = "") -> None:
         for spec in specs:
             self._specs[spec.name] = spec
             self._owners[spec.name] = source
+            if about:
+                self._about[spec.name] = about
+
+    def include(self, other: ToolLookup) -> None:
+        self._specs |= other._specs
+        self._owners |= other._owners
+        self._about |= other._about
 
     async def list_tools(self) -> list[ToolSpec]:
         if not self._specs:
             return []
         servers: dict[str, list[str]] = {}
         for name in self._specs:
+            if name in self._about:
+                continue
             server, _, tool = name.partition("__")
             servers.setdefault(server, []).append(tool)
-        names = "\n".join(f"{server}: {', '.join(tools)}" for server, tools in servers.items())
+        names = "\n".join(
+            [
+                *(f"{name}: {about}" for name, about in self._about.items()),
+                *(f"MCP server {server}: {', '.join(tools)}" for server, tools in servers.items()),
+            ]
+        )
         example = next(iter(self._specs))
         return [
             ToolSpec(
                 LOOK_UP,
-                "Look up what MCP tools do and which arguments they take. Do this before you "
-                f"first use one with {CALL}. The tools of each server:\n{names}",
+                "More tools that you have. Look up what they do and which arguments they take, "
+                f"several at once if you need them, before you first use one with {CALL}:\n{names}",
                 {
                     "type": "object",
                     "properties": {
@@ -73,7 +92,7 @@ class ToolLookup:
             ),
             ToolSpec(
                 CALL,
-                f"Use an MCP tool, with the arguments that {LOOK_UP} describes.",
+                f"Use a tool from {LOOK_UP}, with the arguments described there.",
                 {
                     "type": "object",
                     "properties": {
@@ -90,15 +109,17 @@ class ToolLookup:
         """For a call, the check of the real tool: its risk, its preview and its own approval."""
         if name == LOOK_UP:
             found = ", ".join(spec.name for spec in self._wanted(args))
-            return ToolCheck(Risk.READ, Preview("Look up MCP tools", found), LOOK_UP)
+            return ToolCheck(Risk.READ, Preview("Look up tools", found), LOOK_UP)
         spec, arguments = self._parse(args)
-        return await self._owners[spec.name].check(spec.name, arguments)
+        check = await self._owners[spec.name].check(spec.name, arguments)
+        return dataclasses.replace(check, args=arguments)
 
     async def call(
         self, name: str, args: dict[str, Any], *, allowed_paths: frozenset[Path] = frozenset()
     ) -> ToolResult:
         if name == LOOK_UP:
-            return ToolResult("\n\n".join(_details(spec) for spec in self._wanted(args)))
+            found = [_details(spec) for spec in self._wanted(args)]
+            return ToolResult("\n\n".join([*found, f"Nothing has run yet. Now use {CALL}."]))
         spec, arguments = self._parse(args)
         return await self._owners[spec.name].call(spec.name, arguments, allowed_paths=allowed_paths)
 
@@ -116,13 +137,14 @@ class ToolLookup:
         return list(found.values())
 
     def _find(self, name: str) -> ToolSpec:
+        name = name.removeprefix("functions.")  # some models write it so
         if name in self._specs:
             return self._specs[name]
         # Models often leave out the server.
-        same = [s for s in self._specs.values() if s.name.partition("__")[2] == name]
+        same = [s for s in self._specs.values() if name and s.name.partition("__")[2] == name]
         if len(same) == 1:
             return same[0]
-        raise ToolInputError(f"there is no MCP tool {name!r}; use a name listed in {LOOK_UP}")
+        raise ToolInputError(f"there is no tool {name!r}; use a name listed in {LOOK_UP}")
 
     def _parse(self, args: dict[str, Any]) -> tuple[ToolSpec, dict[str, Any]]:
         name, arguments = unwrap(args)
@@ -144,9 +166,16 @@ class ToolLookup:
         return spec, arguments
 
 
+class LooksUp:
+    """A ToolSource that lists some of its tools through a lookup."""
+
+    def __init__(self) -> None:
+        self.lookup = ToolLookup()
+
+
 def unwrap(args: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """The real tool and its arguments. Some models send those as text, or beside the name."""
-    name, arguments = str(args.get("name", "")), args.get("arguments")
+    name, arguments = str(args.get("name", "")).removeprefix("functions."), args.get("arguments")
     if "arguments" not in args:
         arguments = {k: v for k, v in args.items() if k != "name"}
     elif isinstance(arguments, str):

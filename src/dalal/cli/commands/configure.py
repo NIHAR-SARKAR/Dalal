@@ -1,27 +1,20 @@
-"""`dalal configure` and `/configure`: the menu, models, profiles and chat settings."""
+"""Choosing a model, saved models, and which tools the model gets."""
 
 from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Mapping
-from functools import partial
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from dalal.browser.tools import BrowserTools
-from dalal.cli.commands.about import profile
-from dalal.cli.commands.browser import browser
 from dalal.cli.commands.keyring import keep_key, open_system_keyring
-from dalal.cli.commands.servers import add_server, remove_server, toggle_servers
 from dalal.cli.commands.services import CUSTOM, Service, current_service, service_name, services
 from dalal.cli.commands.setup import Setup
 from dalal.cli.prompts import Cancelled, Choice, Prompts, confirm
 from dalal.core.messages import Message
-from dalal.core.permissions import MODE_HELP, Mode
 from dalal.core.ports import ModelInfo, ProviderCompleted, ProviderError, Risk, ToolSpec
 from dalal.providers import ModelProvider
-from dalal.storage.about import About, AboutError
 from dalal.storage.config import (
     ConfigError,
     Settings,
@@ -52,69 +45,6 @@ AUTO_WARNING = "In auto mode, commands can reach anything your account can."
 _TEST_TOOL = ToolSpec(
     "ready", "Reports that the connection works.", {"type": "object", "properties": {}}, Risk.READ
 )
-
-
-async def configure(
-    setup: Setup, about: About | None = None, web: BrowserTools | None = None
-) -> None:
-    """The menu. Esc in any step comes back here, and nothing of that step is saved."""
-    setup.heading("DALAL SETUP")
-    setup.note(f"Your settings are in {setup.config_path}")
-    while True:
-        settings = setup.current()
-        servers = merge(read_config(setup.config_path)).extensions
-        profiles = read_profiles(setup.config_path)
-        if setup.chat is None:
-            on = {name for name, server in servers.items() if server.enabled}
-        else:
-            on = {s.name for s in setup.chat.mcp.statuses()} & servers.keys()
-        model = "nothing chosen yet"
-        if settings.provider:
-            model = f"now {settings.model} on {service_name(settings)}"
-        choices: list[Choice[Callable[[Setup], Awaitable[None]] | None]] = [
-            Choice(choose_model, "Model and provider", model),
-        ]
-        if profiles:
-            choices += [
-                Choice(
-                    switch_profile,
-                    "Switch to a saved model",
-                    active_profile(profiles, settings) or f"{len(profiles)} saved",
-                ),
-                Choice(remove_profile, "Forget a saved model"),
-            ]
-        choices += [
-            Choice(add_server, "Add an MCP server", "give the model more tools"),
-        ]
-        if servers:
-            choices += [
-                Choice(
-                    toggle_servers, "Turn MCP servers on or off", f"{len(on)} of {len(servers)} on"
-                ),
-                Choice(remove_server, "Remove an MCP server"),
-            ]
-        choices += [
-            Choice(chat_settings, "Chat settings", f"{settings.mode} mode, {settings.theme} theme"),
-        ]
-        if about is not None:
-            known = partial(profile, about=about)
-            choices.append(Choice(known, "About you", "what Dalal knows in every chat"))
-        if web is not None:
-            state = "on" if web.on and web.browser.available else "off"
-            choices.append(Choice(partial(browser, tools=web), "Browser", state))
-        choices.append(Choice(None, "Done"))
-        try:
-            step = await setup.prompts.select("What would you like to set up?", choices)
-        except Cancelled:
-            return
-        if step is None:
-            return
-        try:
-            await step(setup)
-        except Cancelled:
-            continue
-        except (ConfigError, SecretStoreError, AboutError) as exc:
-            setup.note(str(exc), "error", setup.glyphs.cross)
 
 
 # --- model and provider ---
@@ -486,15 +416,19 @@ async def _profile_name(
             return name, raw
 
 
-async def switch_profile(setup: Setup) -> None:
+async def saved_models(setup: Setup) -> None:
+    """Switch to a saved model, or forget one."""
     profiles = read_profiles(setup.config_path)
-    name = await setup.prompts.select(
-        "Saved model",
-        profile_choices(profiles),
-        default=active_profile(profiles, setup.current()),
-        search=True,
-    )
-    await setup.save(profiles[name].profile, f"Now using {name}")
+    choices: list[Choice[str | None]] = [
+        Choice(c.value, c.label, c.hint) for c in profile_choices(profiles)
+    ]
+    choices.append(Choice(None, "Forget one of these"))
+    active = active_profile(profiles, setup.current())
+    name = await setup.prompts.select("Saved models", choices, default=active, search=True)
+    if name is None:
+        await remove_profile(setup)
+    else:
+        await setup.save(profiles[name].profile, f"Now using {name}")
 
 
 async def remove_profile(setup: Setup) -> None:
@@ -511,26 +445,55 @@ def profile_choices(profiles: Mapping[str, Settings]) -> list[Choice[str]]:
     return [Choice(n, n, f"{p.model} on {service_name(p)}") for n, p in profiles.items()]
 
 
-# --- chat settings ---
+# --- tools ---
 
 
-async def chat_settings(setup: Setup) -> None:
-    current = setup.current()
-    mode = await setup.prompts.select(
-        "Permission mode",
-        [Choice(m, str(m), text) for m, text in MODE_HELP.items() if m is not Mode.ADMIN],
-        help="When should Dalal ask you first?",
-        default=current.mode if current.mode is not Mode.ADMIN else Mode.SMART,
+TOOLS: dict[str, str] = {
+    "read_file": "read files",
+    "write_file": "create and replace files",
+    "edit_file": "change parts of files",
+    "list_dir": "list folders",
+    "search": "search in files",
+    "shell": "run commands",
+    "web_search": "search the web",
+    "web_open": "read web pages",
+    "web_look": "see what can be used on a page",
+    "web_act": "click and type on a page",
+    "scheduler": "plan tasks when you ask in words",
+    "remember": "save something about you when you ask in words",
+    "research": "start a research when you ask in words",
+}
+"""Built-in tools that can be turned off."""
+TOOL_OPTIONS = {
+    "off": "Turn one off for this chat: off shell",
+    "on": "Turn one on for this chat: on shell",
+    "choose": "Tick the ones that the model may use",
+}
+
+
+async def choose_tools(setup: Setup) -> None:
+    off = setup.current().disabled_tools
+    on = await setup.prompts.select_many(
+        "Which built-in tools may the model use?",
+        [Choice(name, name, text) for name, text in TOOLS.items()],
+        help="Fewer tools cost fewer tokens. Commands such as /research work either way.",
+        chosen=[name for name in TOOLS if name not in off],
     )
-    if mode is Mode.AUTO:
-        setup.note(AUTO_WARNING, "warning")
-    theme = await setup.prompts.select(
-        "Colours",
-        [
-            Choice("auto", "auto", "guess from the terminal"),
-            Choice("dark", "dark", "for a dark background"),
-            Choice("light", "light", "for a light background"),
-        ],
-        default=current.theme,
+    gone = [name for name in TOOLS if name not in on]
+    what = f"Turned off: {', '.join(gone)}" if gone else "All built-in tools are on"
+    await setup.save({"disabled_tools": gone or None}, what)
+
+
+TOKENS = {
+    "normal": "all the advice on how to use the tools",
+    "low": "shorter descriptions of the tools, so more mistakes are possible",
+}
+
+
+async def ask_tokens(setup: Setup) -> str:
+    return await setup.prompts.select(
+        "Token use",
+        [Choice(name, name, text) for name, text in TOKENS.items()],
+        help="How much every message tells the model about its tools.",
+        default=setup.current().tokens,
     )
-    await setup.save({"mode": str(mode), "theme": theme}, f"{mode} mode, {theme} colours")

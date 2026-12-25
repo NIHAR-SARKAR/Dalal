@@ -21,9 +21,11 @@ on the open page, choose "Large" and show me the total
 "Always" allows the steps on that one website until you leave the chat. An address on your own computer
 or network is always asked about, unless you typed it yourself.
 
-**Searching** uses the public search service of [Exa](https://exa.ai), which is made for programs like
-this one. The words of the search go there, and nothing else of the chat. It has a free limit. If you
-reach it, wait a little, or put your own key in the variable `EXA_API_KEY`.
+**Searching** uses [DuckDuckGo](https://duckduckgo.com), which is free and needs no key. The words of the search go
+there, and nothing else of the chat. Dalal says who it is, and does not get around it if the page wants proof that a
+person is searching. Then, for long searches, or if DuckDuckGo does not answer, it asks the public search service of
+[Exa](https://exa.ai) for the next ten minutes. That one has a small free limit, which your own key in the variable
+`EXA_API_KEY` raises.
 
 ![A question, the search, and an answer with its source](../assets/search.png)
 
@@ -85,7 +87,7 @@ look at the tools of your server with `/mcp`. "Me" is the address you saved with
   runs without it. Open only websites you trust there.
 
 ## Settings
-In your own `config.yaml`. A project cannot change them.
+In the tab Tools of `/configure`, or in your own `config.yaml`. A project cannot change them.
 ```yaml
 browser:
   enabled: true
@@ -93,6 +95,6 @@ browser:
   search_url: ""       # your own search page, such as https://searx.example.com/search?q={}
 ```
 
-With `search_url`, searches go to that page and not to Exa, for example to your own
+With `search_url`, searches go to that page and not to Exa or DuckDuckGo, for example to your own
 [SearXNG](https://docs.searxng.org). Large public search pages do not work here: they give automated
 browsers wrong results or none.

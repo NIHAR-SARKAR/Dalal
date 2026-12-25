@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from dalal.cli.commands.services import service_name
+from dalal.cli.mentions import typed_part
 from dalal.core.messages import Message, OpaqueBlock, TextBlock
 from dalal.core.permissions import Mode
 from dalal.mcp.manager import McpManager
@@ -45,8 +46,9 @@ async def test_mode_and_colours_for_this_chat_or_for_all(tmp_path: Path) -> None
     rig = rig_with(
         tmp_path,
         answers=(
-            *("Chat settings", "auto", "light", HERE, "Done"),
-            *("Chat settings", None, "dark", ALWAYS, "Done"),
+            *(("When to ask first", "auto"), ("Colours", "light"), ("Token use", "low"), "Done"),
+            HERE,
+            *(("Colours", "dark"), ("Token use", "normal"), "Done", ALWAYS),
         ),
     )
     text = await rig.send("/configure")
@@ -54,7 +56,8 @@ async def test_mode_and_colours_for_this_chat_or_for_all(tmp_path: Path) -> None
     assert "for this chat" in text and "anything your account can" in text
     light = rig.repl.palette
     assert "in new chats" in await rig.send("/configure")
-    assert saved(rig) == {"mode": "auto", "theme": "dark"} and rig.repl.palette != light
+    assert saved(rig) == {"theme": "dark", "tokens": "normal"}
+    assert rig.repl.palette != light
 
 
 def saved_nothing(rig: Rig) -> bool:
@@ -89,7 +92,7 @@ async def test_switching_to_a_saved_model_keeps_the_conversation(tmp_path: Path)
     assert service_name(rig.repl.settings) == "localhost:1" and rig.providers[0].closed >= 100
     await rig.send("again")
     sent = rig.providers[-1].requests[0]
-    assert [m.text for m in sent] == ["hi", "one", "again"]
+    assert [typed_part(m.text) for m in sent] == ["hi", "one", "again"]
     assert not any(isinstance(b, OpaqueBlock) for m in sent for b in m.blocks)
     assert "home" in await rig.send("/status")
 
@@ -131,7 +134,7 @@ async def test_servers_come_and_go_in_a_chat(tmp_path: Path) -> None:
             *("calc", "Turn it on", HERE, "calc", "Show its tools", "Done"),
             "Always",
             *("calc", "Restart it", "calc", "Turn it off", ALWAYS, "Done"),
-            *("Remove an MCP server", "calc", "Yes", "Done"),
+            *("Add or remove", "Remove an MCP server", "calc", "Yes", "Done"),
         ),
         extensions={"calc": {**SERVER, "enabled": False}},
     )

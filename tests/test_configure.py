@@ -13,6 +13,7 @@ import yaml
 from dalal.cli.commands import configure as steps
 from dalal.cli.commands.servers import add_server, remove_server
 from dalal.cli.commands.services import CUSTOM, current_service, services
+from dalal.cli.commands.settings import configure
 from dalal.cli.commands.setup import Setup
 from dalal.cli.prompts import Cancelled
 from dalal.cli.theme import DARK, UNICODE
@@ -253,36 +254,45 @@ def test_services_are_usable_and_recognised() -> None:
 # --- the menu, MCP servers and chat settings ---
 
 
-async def test_menu(tmp_path: Path) -> None:
+async def test_settings_are_saved_together(tmp_path: Path) -> None:
     rig = Rig(
         tmp_path,
-        *("Chat settings", "auto", Cancelled),  # Esc in a step returns to the menu
-        *("Chat settings", "auto", "light"),
-        *("Model and provider", Cancelled),
-        "Done",
+        *(("When to ask first", "auto"), ("Colours", "light")),
+        *("Model and provider", Cancelled),  # Esc in a question goes back, and nothing is lost
+        *(("Token use", "low"), ("Animations", "off"), ("Steps in one turn", "60"), "Done"),
         mode="smart",
     )
-    await steps.configure(rig.setup)
-    assert rig.saved() == {"mode": "auto", "theme": "light"}
-    assert rig.prompts.offered[0] == [
-        *("Model and provider", "Add an MCP server", "Chat settings", "Done")
-    ]
+    await configure(rig.setup)
+    assert rig.saved() == {
+        "mode": "auto",
+        "theme": "light",
+        "tokens": "low",
+        "animations": False,
+        "max_turns": 60,
+    }
     assert "anything your account can" in rig.text
+    assert "Saved. 60 steps in one turn, low token use, auto mode" in rig.text
+
+
+async def test_ctrl_c_saves_nothing(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, ("Colours", "light"), Cancelled)
+    await configure(rig.setup)
+    assert rig.saved() == {} and "Nothing was changed" in rig.text
 
 
 async def test_add_toggle_and_remove_a_server(tmp_path: Path) -> None:
     command = f'"{sys.executable}" "{SERVER}" stdio'
     rig = Rig(
         tmp_path,
-        *("Add an MCP server", "A command on this computer", "bad__name", "calc"),
+        *("Add or remove", "Add an MCP server"),
+        *("A command on this computer", "bad__name", "calc"),
         *('"open', command, "not-a-name", "SOME_TOKEN", "0", "30", "No"),
-        *("Turn MCP servers on or off", []),
-        *("Remove an MCP server", "calc", "No"),
-        Cancelled,
+        *("Add or remove", "Remove an MCP server", "calc", "No"),
+        *(("calc", "off"), ("docs", "off"), "Done"),
         env={"SOME_TOKEN": "the-secret-value"},
         extensions={"docs": {"type": "http", "url": "https://a/mcp"}},
     )
-    await steps.configure(rig.setup)
+    await configure(rig.setup)
     servers = rig.saved()["extensions"]
     assert servers["calc"] == {
         "type": "stdio",
@@ -336,19 +346,18 @@ async def test_saved_models(tmp_path: Path) -> None:
         *("Model and provider", "Ollama", "", "small", "", "No", ""),
         *("Model and provider", "Ollama", "", "large", "", "No", ""),
         *("Model and provider", "Ollama", "", "third", "", "No", "Anthropic", "No", "Mine"),
-        *("Switch to a saved model", "Anthropic"),
-        *("Forget a saved model", "Ollama", "Yes"),
+        *("Saved models", "Anthropic"),
+        *("Saved models", "Forget one of these", "Ollama", "Yes"),
         "Done",
         store=store,
         **first,
     )
-    await steps.configure(rig.setup)
+    await configure(rig.setup)
     saved = rig.saved()
     assert list(saved["profiles"]) == ["Anthropic", "Ollama large", "Mine"]
     assert saved["profiles"]["Mine"]["model"] == "third"
     # Nothing of Ollama is left behind, or its address would get the other key.
     assert {k: v for k, v in saved.items() if k != "profiles"} == first
-    assert "Switch to a saved model" not in rig.prompts.offered[0]
 
 
 async def test_a_project_cannot_add_saved_models(tmp_path: Path) -> None:

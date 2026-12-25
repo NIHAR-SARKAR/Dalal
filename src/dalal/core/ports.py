@@ -23,6 +23,8 @@ class ToolSpec:
     description: str
     input_schema: dict[str, Any]
     risk: Risk
+    listed: bool = True
+    """Whether the model gets this description. A call works either way."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,8 @@ class ToolCheck:
     """Resolved paths outside the working folder that the call would touch."""
     always_ask: bool = False
     """Ask in every mode, also in admin mode. "Always" then covers calls with this key only."""
+    args: dict[str, Any] | None = None
+    """What the real tool gets, if it is called through another one."""
 
 
 @dataclass(frozen=True)

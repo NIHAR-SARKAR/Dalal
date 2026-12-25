@@ -38,6 +38,8 @@ tools by asking in ordinary words. No desktop app, no configuration file to writ
 - **Research.** `/research` searches in rounds, compares websites, checks each quote and writes a report with
   its sources. You can stop it and go on later.
 - **Knows you.** Your name, address and preferences, saved once, in every chat and job.
+- **Few tokens.** Only the tools that most chats need are described to the model. `/configure` shows about what each
+  tool costs, and you turn off those you do not want.
 - **You stay in charge.** It shows the exact call, change or command and waits for your yes. It also looks for
   hidden orders in web pages, mails and files, and for dangerous commands.
 
@@ -162,7 +164,7 @@ remember that I like short answers
 /scheduler add weekdays at 8 search the web for news about solar energy and mail me a summary
 ```
 
-- **Search** needs no key and no browser. The words of a search go to the public service of Exa.
+- **Search** needs no key and no browser. The words of a search go to DuckDuckGo, or to Exa if that fails.
 - **Pages** open in the Chrome, Edge, Brave or Chromium you have, through the open source Playwright. Dalal
   asks before it clicks or types. `/browser` opens a window where you sign in yourself.
 - **`/profile`** keeps your details, preferences and what to remember, in plain text files on your computer.

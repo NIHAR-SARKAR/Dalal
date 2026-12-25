@@ -31,6 +31,7 @@ src/dalal/
   storage/    config.py project.py secrets.py keyfile.py unlock.py sessions.py
               about.py admin.py
   cli/        app.py startup.py headless.py repl.py home.py prompts.py form.py mentions.py render.py
+              panel.py panel_view.py
               scheduled.py schedule_view.py research_view.py
               research_summary.py
               theme.py animations.py effects.py commands/
@@ -107,10 +108,34 @@ read_file, write_file, edit_file (exact find and replace), list_dir, search, she
 The system prompt names the system with its version, the shell and what installs programs (`tools/system.py`).
 Each tool declares risk: read, write or execute.
 
+The first message of a chat and of each new day says the date (`day_note`), and so does the message of `run`: models do
+not know it, or take the date in UTC. It is not in the system prompt, which stays the same when a chat is resumed.
+
+What goes with every request is kept small, because the model remembers nothing between requests:
+- In a chat, `web_look`, `web_act`, `scheduler`, `remember` and `research` are only named, with a few
+  words about each (`tools/on_demand.py`). The model looks them up with `mcp_tools` and uses them with `mcp_call`. The
+  first use costs one more request. `web_search` and `web_open` are described: with only its name, a model
+  searched for a given address instead of opening it.
+  A call by the name alone works too, because some models do that. The security check always gets the arguments
+  of the real tool (`ToolCheck.args`).
+- `tokens: low` (`/tokens`, `DALAL_TOKENS`) gives the other tools one short sentence and bare arguments (`SHORT`). They
+  are not looked up: with only names, one model asked for descriptions again and again. It is for chats only.
+- `dalal run` and scheduled tasks describe all their tools: nobody is there to notice one that was overlooked.
+- `disabled_tools` (`/tools`, `/configure`) turns built-in tools off for chats, `run` and tasks (`tools/switches.py`). It
+  is read only from the user's own config. Slash commands work either way. A task says which of its tools were off.
+- Schemas leave out what only the program checks (`brief` in `core/schema.py`). Each rule is written in one place.
+
 ## Browser
-- `web_search` asks the public MCP server of Exa (`browser/search.py`), because search pages refuse
-  automated browsers or give them wrong results without saying so. It needs no key and no browser.
-  `search_url` names a search page to use instead.
+- `web_search` reads DuckDuckGo's page without scripts (`browser/duckduckgo.py`), with an honest user agent. It
+  needs no key and no browser. It refuses many searches at once, so they go 2 seconds apart, and long ones (84 characters and more when tried), so those over 70 go to Exa and the
+  model is told to use a few words. If it fails, the public MCP server of Exa is asked for ten minutes
+  (`browser/search.py`), whose free limit is small. `search_url` names a search page to use instead.
+- The library `ddgs` was tried and not taken: it poses as random browsers, which "No disguise" rules out, and only
+  1 of 6 searches worked.
+- What a model should do after a failure stands in the error of the tool, not in the system prompt: after a failed search
+  open a fitting website, after two pages that cannot be read within two minutes answer with what is there. A general rule
+  in the system prompt ("do it straight away") made one model fill tables with invented flight numbers. So the prompt
+  only says not to ask in words before using a tool.
 - `web_open`, `web_look` and `web_act` use Playwright for Python with an installed Chrome, Edge, Brave or
   Chromium, or a Chromium that Dalal fetched. They are offered only when both parts are there.
 - An address that came from the user, a search or a page is a read. Others are asked about, so that the
@@ -190,6 +215,9 @@ model: <model-id>
 mode: smart
 max_turns: 40
 theme: auto
+tokens: normal
+animations: true
+disabled_tools: []
 extensions:
   memory:
     type: stdio
@@ -223,7 +251,8 @@ or `/configure`: then opaque blocks are dropped, which the question says, and on
 starts or stops. A server that is started again is asked about again ("always" is forgotten).
 Tool descriptions go with every request, so schemas are shortened (`core/schema.py`), and a server
 whose descriptions are long is not described at all: the model gets two tools instead (`mcp/lookup.py`).
-`mcp_tools` lists the names and returns details when asked, and `mcp_call` runs a tool. Checks,
+`mcp_tools` lists the names and returns details when asked, and `mcp_call` runs a tool. In a chat they also
+stand for the tools of Dalal that few chats need (see Built-in tools). Checks,
 approvals and labels are those of the real tool. `tool_details` of a server is `auto` (over 2,000
 characters), `always` or `on_demand`, and `/mcp` changes it.
 They receive only basic environment variables plus their `env`. `trusted: true` lets tools
@@ -362,14 +391,26 @@ The release is hidden until it has a program. The formula comes last, because it
 Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal research [start|resume|list|show|log|export|archive|delete|settings]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
 `dalal configure`, `dalal mcp [add|list|remove]`, `dalal skills list`,
 `dalal recipe [list|show]`, `dalal plugins list`, `dalal profile`, `dalal browser`, `dalal info`, `dalal doctor`.
-`dalal configure` is a menu: model and provider, add, switch or remove MCP servers, chat settings.
-It offers services by name (`cli/commands/services.py`); most are `openai_compat` with a known
+`dalal configure` shows all settings in four tabs (`cli/commands/settings.py`): Model, Tools, Chat, You. Rows are
+switches, values that Enter goes through, sets of switches that open, and rows that ask questions and come back.
+- `cli/panel.py` is the model: tabs, rows, search in all tabs, what was changed. It knows nothing about the terminal.
+  `cli/panel_view.py` draws it for a size and a time, and `Prompts.browse` runs it.
+- Changes are kept in the panel and saved together with Esc. In a chat there is then one question: this chat, also new
+  ones, or nothing. Esc in it goes back with the changes. Ctrl+C saves nothing. Colours and animations show at once.
+  The check for attacks, the browser and the place of keys count everywhere, so nobody is asked for how long.
+- Admin mode can be left there but not entered. The security check is turned off only after a yes.
+- The tab Tools shows about how many tokens go with every request (`cli/commands/costs.py`): the length of the system
+  prompt and the real tool list divided by four, with the costs of each tool. A test compares what it promises with what
+  a chat then sends. Without a chat, what a project adds is not counted. It does not wait for servers that start.
+- `/tools`, `/tokens`, `/mode`, `/theme`, `/mcp`, `/browser`, `/security`, `/profile` and `/model` work as before.
+
+The setup of a model offers services by name (`cli/commands/services.py`); most are `openai_compat` with a known
 address. It can send a test message with a tool, and starts a new MCP server once before saving it.
 For MCP servers it stores the names of variables, never their values. `dalal mcp add` without
 arguments asks the same questions. The first `dalal` goes straight to choosing a model.
-Chat: /help /configure /profile /browser /model /mode /admin /security /tools /mcp /skills /recipe /resume /scheduler /research /undo /compact /status /doctor
+Chat: /help /configure /profile /browser /model /mode /tokens /admin /security /tools /mcp /skills /recipe /resume /scheduler /research /undo /compact /status /doctor
 /clear /cls /theme /exit. `/model` also switches to a saved model.
-`/configure` is the same menu inside a chat (`Setup.chat`), and changes apply to it at once. The user
+`/configure` is the same inside a chat (`Setup.chat`), and changes apply to it at once. The user
 says whether each is for this chat only or also for new ones, and is told if the project's settings or
 the environment win over it. A command with a value, such as `/mode auto`, is for this chat only.
 On a change of server or key, opaque blocks are dropped and the text is kept. `/mcp` shows, adds,
@@ -393,6 +434,10 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
 - While working: one plain line with a small spinning circle, what is running or "Thinking", seconds, "Esc to cancel"
 - Questions are lists to move through with the arrow keys, or lines to type (`cli/prompts.py`).
   Long lists can be searched. A question that is answered shrinks to one line. Esc cancels
+- Settings: tabs like folders, at most 78 columns and 24 rows, and all four tabs fit in 40 columns. Below 60 columns
+  the texts are shorter and the bars of the costs are left out. It opens from a line of light in the middle in 0.55 s.
+  A new tab is deciphered row by row in 0.5 s while the folder glides to it. Knobs slide, new values are deciphered
+  and glow, and the token bar runs to its new length. Keys count at once, also during an effect
 - What Dalal prints is deciphered from signs in 0.2 s for a line and 0.5 s for more (`cli/effects.py`): headings,
   lists, answers to questions, checks, news. Warnings and errors do it in their own colour. It ends with exactly
   what would have been printed. Only the last screenful moves
@@ -408,7 +453,7 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
   that runs or comes next, folder
 - Scheduler: a sweep over the next 24 hours lights up each run, and the rows flip into place in 0.9 s.
   A small bar per task shows how close its next run is
-- `--no-anim`, `NO_COLOR`, no animation when piped, ASCII fallback
+- `--no-anim`, `animations: false`, `NO_COLOR`, no animation when piped, ASCII fallback
 
 ## Security
 - Treat file contents, tool output and cloned repos as untrusted.

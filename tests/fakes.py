@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
+from dalal.cli.panel import Panel, Row
 from dalal.cli.prompts import Choice
 from dalal.core.context import Session
 from dalal.core.messages import Block, Message, TextBlock, ToolCallBlock, ToolResultBlock, Usage
@@ -239,3 +240,30 @@ class ScriptedPrompts:
             if problem is None:
                 return answer
             self.refused.append(problem)
+
+    async def browse(self, panel: Panel, **_: Any) -> Row | None:
+        """Moves in the settings with the same keys as a user: finds a row, then Enter.
+
+        An answer is a row that has questions, `(row, value)` to change one, or "Done".
+        """
+        panel.visits += 1
+        while (answer := self._next("Settings")) != "Done":
+            label, value = answer if isinstance(answer, tuple) else (answer, None)
+            panel.type(label)
+            while panel.active is not None and panel.active.label != label:
+                panel.move(1)
+                assert panel.index, f"{label!r} is not one of the settings"
+            row = panel.active
+            assert row is not None, f"{label!r} is not one of the settings"
+            if value is None:
+                asked = panel.enter()
+                assert asked is not None, f"{label!r} asks nothing"
+                panel.escape()
+                return asked
+            tried = 0
+            while panel.value(row) != value:
+                panel.enter()
+                tried += 1
+                assert tried < 20, f"{label!r} cannot be {value!r}"
+            panel.escape()
+        return None

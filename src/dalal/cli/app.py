@@ -9,6 +9,7 @@ import os
 import platform
 import sys
 from collections.abc import Awaitable, Callable
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -24,7 +25,6 @@ from dalal.cli.commands.admin import ADMIN_WARNING
 from dalal.cli.commands.browser import browser as use_browser
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
 from dalal.cli.commands.configure import ask_missing_key, choose_model
-from dalal.cli.commands.configure import configure as run_configure
 from dalal.cli.commands.doctor import Doctor
 from dalal.cli.commands.keyring import open_system_keyring
 from dalal.cli.commands.manage import (
@@ -38,8 +38,10 @@ from dalal.cli.commands.manage import (
 from dalal.cli.commands.research_app import research_app
 from dalal.cli.commands.schedule_app import scheduler_app
 from dalal.cli.commands.servers import add_server
+from dalal.cli.commands.settings import configure as run_configure
 from dalal.cli.commands.setup import Setup
 from dalal.cli.headless import run_once
+from dalal.cli.mentions import day_note
 from dalal.cli.prompts import Cancelled, TerminalPrompts
 from dalal.cli.repl import Repl
 from dalal.cli.startup import (
@@ -48,6 +50,7 @@ from dalal.cli.startup import (
     all_recipes,
     all_skills,
     browser_tools,
+    can_animate,
     config_path,
     fail,
     installed_plugins,
@@ -83,6 +86,7 @@ from dalal.storage.secrets import (
 from dalal.storage.sessions import SessionError
 from dalal.tools.memory import MemoryTools
 from dalal.tools.search import WORKER_FLAG
+from dalal.tools.switches import Switched
 from dalal.tools.system import find_shell
 
 app = typer.Typer(
@@ -407,7 +411,7 @@ def _setup(console: Console, plugins: Plugins, *, animate: bool) -> Setup:
     theme = cfg.read_config(config_path()).get("theme") or "auto"
     palette, glyphs = pick_palette(theme, os.environ), pick_glyphs(console.encoding)
     console.push_theme(palette.rich())
-    animate = animate and console.is_terminal and not console.is_dumb_terminal
+    animate = can_animate(console, animate)
     return Setup(
         console=console,
         palette=palette,
@@ -465,7 +469,8 @@ async def _run(
     if not from_recipe:
         runtime.browser.browser.trust_links(texts[0])  # the user typed them
     try:
-        return await run_once(runtime, texts[0], as_json=as_json, write=_write, console=console)
+        text = f"{texts[0]}\n\n{day_note(date.today())}"
+        return await run_once(runtime, text, as_json=as_json, write=_write, console=console)
     finally:
         await runtime.close()
 
@@ -505,7 +510,11 @@ async def _chat(flags: dict[str, Any], *, animate: bool, session: Session | None
             console=console,
             settings=settings,
             folder=runtime.folder,
-            tools=[*runtime.tools, scheduler, memory, research],
+            tools=[
+                *runtime.tools,
+                *(Switched(tool, runtime.tools_off) for tool in (scheduler, memory, research)),
+            ],
+            tools_off=runtime.tools_off,
             commands=commands,
             make_provider=runtime.make_provider,
             system=runtime.system,

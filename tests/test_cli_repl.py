@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +15,11 @@ from prompt_toolkit.formatted_text.utils import fragment_list_to_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from dalal.cli import repl as repl_module
 from dalal.cli.commands import CommandRegistry
 from dalal.cli.commands.chat import add_plugin_commands, builtin_commands
 from dalal.cli.commands.setup import Setup
+from dalal.cli.mentions import typed_part
 from dalal.cli.prompts import Cancelled
 from dalal.cli.repl import KeyWatcher, Repl, SlashCompleter
 from dalal.cli.theme import DARK, UNICODE
@@ -74,6 +77,7 @@ class Rig:
         recipes: Sequence[RecipeFile] = (),
         store: SessionStore | None = None,
         config: Path = Path("no-such-folder/config.yaml"),
+        tools_off: set[str] | None = None,
         **settings: Any,
     ) -> None:
         self.tools = FakeTools()
@@ -113,6 +117,7 @@ class Rig:
             plugins=plugins,
             recipes=recipes,
             tasks=TaskStore(folder / "schedule.db"),
+            tools_off=tools_off,
         )
 
     def make_client(self, kind: str, **options: Any) -> ReplProvider:
@@ -237,7 +242,9 @@ async def test_mcp_and_skills_commands() -> None:
     assert "No skill" in await rig.send("/skills nope")
     await rig.send("/skills deploy", "/skills deploy", "ship it", "next")
     first, second = rig.providers[0].requests
-    assert first[0].text.count("Run the script") == 1 and first[0].text.endswith("ship it")
+    assert first[0].text.count("Run the script") == 1 and typed_part(first[0].text).endswith(
+        "ship it"
+    )
     assert second[-1].text == "next"
 
 
@@ -385,3 +392,24 @@ def test_status_bar_meter() -> None:
     for tokens, style in ((100, "mode"), (650, "auto"), (900, "full")):
         rig.repl.session.last_usage = Usage(input_tokens=tokens)
         assert f"class:bottom-toolbar.{style}" in [f[0] for f in rig.repl._status_bar()[:2]]
+
+
+async def test_the_model_is_told_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Day(date):
+        now = date(2026, 12, 24)
+
+        @classmethod
+        def today(cls) -> Any:
+            return cls.now
+
+    monkeypatch.setattr(repl_module, "date", Day)
+    rig = Rig(*[reply("ok")] * 4)
+    await rig.send("one")
+    await rig.send("two")
+    Day.now = date(2026, 12, 25)
+    await rig.send("three")
+    await rig.send("/clear")
+    await rig.send("four")
+    sent = [request[-1].text for request in rig.providers[0].requests]
+    assert sent[0].endswith("today is Thursday, 2026-12-24.)") and sent[1] == "two"
+    assert "Friday, 2026-12-25" in sent[2] and "Friday, 2026-12-25" in sent[3]

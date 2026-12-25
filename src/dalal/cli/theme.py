@@ -18,6 +18,8 @@ class Palette:
     gradient: tuple[str, str]
     shine: str
     """Where light passes over something."""
+    faint: str
+    """Lines, and what is empty or off. Never for text that has to be read."""
     code_theme: str
 
     def rich(self) -> RichTheme:
@@ -70,6 +72,7 @@ DARK = Palette(
     "#E0605A",
     gradient=("#146B52", "#5FE0B5"),
     shine="#E8FFF6",
+    faint="#3B4A45",
     code_theme="native",
 )
 LIGHT = Palette(
@@ -79,6 +82,7 @@ LIGHT = Palette(
     "#B3261E",
     gradient=("#0F4F3D", "#2AA583"),
     shine="#04261C",
+    faint="#C2CEC9",
     code_theme="friendly",
 )
 
@@ -111,6 +115,13 @@ class Glyphs:
     right: str
     closed: str
     opened: str
+    sides: str
+    """The keys to the left and right."""
+    side: str
+    corners: tuple[str, str, str, str]
+    """Of a folder: top left, top right, and where its sides turn into the line below."""
+    cut: str
+    """Stands for the rest of a text that is too long."""
     ascii_only: bool = False
 
 
@@ -131,6 +142,10 @@ UNICODE = Glyphs(
     right="→",
     closed="▸",
     opened="▾",
+    sides="←→",
+    side="│",
+    corners=("╭", "╮", "╯", "╰"),
+    cut="…",
 )
 ASCII = Glyphs(
     tick="+",
@@ -149,6 +164,10 @@ ASCII = Glyphs(
     right=">",
     closed="+",
     opened="-",
+    sides="<>",
+    side="|",
+    corners=("+", "+", "+", "+"),
+    cut="~",
 )
 
 

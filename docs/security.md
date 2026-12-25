@@ -52,7 +52,8 @@ Type `/security` in a chat:
 | Strict | 60% | folders with sensitive data |
 | Very strict | 40% | asks often, for example about deleting any folder |
 
-In `config.yaml` of your own settings folder. A project cannot change any of this:
+Choose it with `/security`, or for "Check for attacks" in the tab Chat of `/configure`. In `config.yaml` of your own
+settings folder it looks like this. A project cannot change any of it:
 
 ```yaml
 security:

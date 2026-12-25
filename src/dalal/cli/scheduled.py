@@ -42,6 +42,7 @@ from dalal.research.tool import ResearchArgs, ResearchTools, only_named
 from dalal.scheduler.calls import Outcome, readable, report, run_call
 from dalal.scheduler.permission import Chosen
 from dalal.scheduler.store import TIME_LIMIT, Status, Task, TaskStore
+from dalal.tools.switches import Switched
 
 _PROBLEM_CHARS = 2_000
 
@@ -83,7 +84,8 @@ async def run_task(
                 runtime.browser.browser.trust_links(" ".join(map(show_value, call.inputs.values())))
             try:
                 # An MCP tool runs under its own name here, also where the model has to look it up.
-                tools = [*runtime.tools, research.tools(runtime, clock() + seconds / 2)]
+                own = Switched(research.tools(runtime, clock() + seconds / 2), runtime.tools_off)
+                tools = [*runtime.tools, own]
                 sources = [*tools, *runtime.mcp.sources()]
                 for call in task.calls:  # one that fails does not stop the others
                     outcomes.append(await run_call(sources, call))
@@ -126,6 +128,9 @@ async def run_task(
     if chosen.refused:
         answer += f"\n\nRefused, because you did not allow it: {', '.join(chosen.refused)}"
     if runtime is not None:
+        wanted = {*task.tools, *(call.tool for call in task.calls)}
+        if off := sorted(wanted & runtime.tools_off):
+            answer += f"\n\nNot used, because you turned it off (/tools): {', '.join(off)}"
         for alert in runtime.security_log.added:
             state = "stopped" if alert.outcome == "denied" else "warning"
             answer += f"\n\nSecurity check, {state}: {alert_text(alert)}"

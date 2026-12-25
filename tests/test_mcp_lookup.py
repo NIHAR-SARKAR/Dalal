@@ -105,8 +105,8 @@ async def test_a_call_is_checked_as_the_real_tool() -> None:
         ({"name": "send", "arguments": {}}, "missing: to"),
         ({"name": "send", "arguments": {"to": "a", "cc": "b"}}, "unknown: cc"),
         ({"name": "send", "arguments": "{broken"}, "JSON object"),
-        ({"name": "nope", "arguments": {}}, "no MCP tool"),
-        ({}, "no MCP tool"),
+        ({"name": "nope", "arguments": {}}, "no tool"),
+        ({}, "no tool"),
     ],
 )
 async def test_a_call_that_cannot_work_is_not_asked_about(args: dict[str, Any], words: str) -> None:

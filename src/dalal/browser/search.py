@@ -1,7 +1,7 @@
-"""Searching the web through Exa's public MCP server.
+"""Searching the web through Exa's public MCP server, for when DuckDuckGo does not answer.
 
-The usual search pages turn automated browsers away, or give them useless results without saying so.
-This service is made for programs and needs no key. `EXA_API_KEY` raises its limit.
+This service is made for programs and needs no key, but its free limit is soon reached.
+`EXA_API_KEY` raises it.
 """
 
 from __future__ import annotations

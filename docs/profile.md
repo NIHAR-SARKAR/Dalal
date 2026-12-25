@@ -4,7 +4,8 @@
 Tell Dalal once who you are and what you like. It then knows it in every chat, in `dalal run` and in
 scheduled tasks. "Mail it to me" works, because it knows the address.
 
-Type `/profile` in a chat, or run `dalal profile`:
+Type `/profile` in a chat, or run `dalal profile`. The tab You of `/configure` has the same details, memory, tone and
+rules:
 
 | Command | What it does |
 | --- | --- |

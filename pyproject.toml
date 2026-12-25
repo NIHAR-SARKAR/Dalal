@@ -1,6 +1,6 @@
 [project]
 name = "dalal-agent"
-version = "0.6.0"
+version = "0.7.0"
 description = "Dalal(agent): a console AI agent and MCP client"
 readme = "README.md"
 license = "MIT"

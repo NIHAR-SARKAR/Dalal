@@ -364,11 +364,13 @@ class Guard:
     def look_at_call(self, request: ToolRequest) -> Finding | None:
         if not self.enabled:
             return None
-        check, path = request.check, request.args.get("path")
+        check = request.check
+        args = request.args if check.args is None else check.args
+        path = args.get("path")
         reads = check.risk is Risk.READ
         finding: Finding | None = None
         if not reads and check.preview.kind != "diff":
-            finding = judge_command("\n".join(_strings(request.args)))
+            finding = judge_command("\n".join(_strings(args)))
         elif isinstance(path, str):
             finding = judge_path(path, writes=not reads)
         if finding is not None and finding.confidence >= self.threshold:

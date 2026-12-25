@@ -157,7 +157,7 @@ async def test_choosing_a_file_while_typing(project: Path) -> None:
 async def test_only_typed_text_attaches_files(project: Path) -> None:
     rig = Rig(reply("one"), folder=project)
     await rig.repl.send("@src/app.py")
-    assert rig.providers[0].requests[0][-1].text == "@src/app.py"
+    assert typed_part(rig.providers[0].requests[0][-1].text) == "@src/app.py"
 
 
 # --- /resume ---

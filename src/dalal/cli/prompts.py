@@ -23,6 +23,8 @@ from rich.text import Text
 
 from dalal.cli.animations import gradient, light, mix, scrambled
 from dalal.cli.effects import reveal
+from dalal.cli.panel import Panel, Row
+from dalal.cli.panel_view import Motion, PanelView
 from dalal.cli.render import safe_text
 from dalal.cli.theme import Glyphs, Palette
 
@@ -81,6 +83,20 @@ class Prompts(Protocol):
         check: Check | None = None,
     ) -> str:
         """Type a line. An empty answer gives the default."""
+        ...
+
+    async def browse(
+        self,
+        panel: Panel,
+        *,
+        palette: Callable[[], Palette] | None = None,
+        moves: Callable[[], bool] = lambda: True,
+    ) -> Row | None:
+        """Let the user move in the settings and change them, until they leave or save.
+
+        Returns the row whose questions are to be asked, or None at the end. `palette` and `moves`
+        are asked for each picture, so that a change of the look shows at once.
+        """
         ...
 
 
@@ -348,7 +364,7 @@ class TerminalPrompts:
         self._console = console
         self._palette = palette
         self._glyphs = glyphs
-        self._animate = animate
+        self.animate = animate
         self._depth = ColorDepth.DEPTH_1_BIT if env.get("NO_COLOR") else None
 
     async def select(
@@ -402,7 +418,7 @@ class TerminalPrompts:
         began = time.monotonic()
 
         def message() -> StyleAndTextTuples:
-            shown = (time.monotonic() - began) / _DECIPHER if self._animate else 1.0
+            shown = (time.monotonic() - began) / _DECIPHER if self.animate else 1.0
             text: StyleAndTextTuples = [("class:title", f"\n  {scrambled(title, shown)}\n")]
             if help:
                 text.append(("class:muted", f"  {_scrambled_lines(help, shown)}\n"))
@@ -420,7 +436,7 @@ class TerminalPrompts:
             style=self._palette().prompt(),
             color_depth=self._depth,
             erase_when_done=True,
-            refresh_interval=1 / 15 if self._animate else 0,
+            refresh_interval=1 / 15 if self.animate else 0,
         )
         try:
             typed = (await session.prompt_async()).strip()
@@ -435,7 +451,7 @@ class TerminalPrompts:
         line.append(f"{self._glyphs.tick} ", "primary")
         line.append(f"{title}  ", "muted")
         line.append(safe_text(answer).replace("\n", " "))
-        reveal(self._console, line, self._palette(), self._glyphs, animate=self._animate)
+        reveal(self._console, line, self._palette(), self._glyphs, animate=self.animate)
 
     async def _run(self, menu: Menu[Any], title: str, help: str) -> None:
         began = moved = time.monotonic()
@@ -479,19 +495,80 @@ class TerminalPrompts:
             now = time.monotonic()
             if place != (menu.index, menu.query):
                 place, moved = (menu.index, menu.query), now
-            elapsed, since = (now - began, now - moved) if self._animate else (math.inf, math.inf)
+            elapsed, since = (now - began, now - moved) if self.animate else (math.inf, math.inf)
             return menu_text(menu, title, help, self._palette(), self._glyphs, elapsed, since)
 
-        app: Application[None] = Application(
+        app: Application[None] = self._app(draw, keys)
+        await app.run_async()
+
+    async def browse(
+        self,
+        panel: Panel,
+        *,
+        palette: Callable[[], Palette] | None = None,
+        moves: Callable[[], bool] = lambda: True,
+    ) -> Row | None:
+        panel.visits += 1
+        motion = Motion()
+        keys = KeyBindings()
+
+        def on(*names: str) -> Callable[[Callable[[], object]], None]:
+            def add(action: Callable[[], object]) -> None:
+                for name in names:
+                    keys.add(name, eager=name == "escape")(lambda event: _ignore(action()))
+
+            return add
+
+        def enter() -> None:
+            if (row := panel.enter()) is not None:
+                app.exit(result=row)
+
+        on("left", "s-tab")(lambda: panel.turn(-1))
+        on("right", "tab")(lambda: panel.turn(1))
+        on("up", "c-p")(lambda: panel.move(-1))
+        on("down", "c-n")(lambda: panel.move(1))
+        on("pageup")(lambda: panel.page(-_ROWS))
+        on("pagedown")(lambda: panel.page(_ROWS))
+        on("home")(lambda: panel.page(-len(panel.rows())))
+        on("end")(lambda: panel.page(len(panel.rows())))
+        on("backspace")(panel.erase)
+        on("enter")(enter)
+        on("escape")(lambda: app.exit(result=None) if panel.escape() else None)
+        on("c-c", "c-d")(lambda: app.exit(exception=Cancelled()))
+
+        @keys.add(Keys.Any)
+        def _(event: KeyPressEvent) -> None:
+            if event.data == " ":
+                panel.space()
+            elif event.data.isprintable():
+                panel.type(event.data)
+
+        @keys.add(Keys.BracketedPaste)
+        def _(event: KeyPressEvent) -> None:
+            panel.type("".join(c for c in event.data if c.isprintable()))
+
+        def draw() -> StyleAndTextTuples:
+            motion.still = not (self.animate and moves())
+            motion.watch(panel, time.monotonic())
+            size = app.output.get_size()
+            view = PanelView((palette or self._palette)(), self._glyphs)
+            return view.draw(panel, motion, size.columns, size.rows)
+
+        app: Application[Row | None] = self._app(draw, keys)
+        return await app.run_async()
+
+    def _app(self, draw: Callable[[], StyleAndTextTuples], keys: KeyBindings) -> Application[Any]:
+        """Something below the transcript that is gone when it is done."""
+        app: Application[Any] = Application(
             layout=Layout(Window(FormattedTextControl(draw, show_cursor=False))),
             key_bindings=keys,
             style=self._palette().prompt(),
             color_depth=self._depth,
             erase_when_done=True,
-            refresh_interval=1 / 15 if self._animate else None,
+            refresh_interval=1 / 15 if self.animate else None,
         )
         app.ttimeoutlen = 0.05  # how long a lone Esc waits for the rest of an arrow key
-        await app.run_async()
+        return app
 
 
 def menu_text(

@@ -28,7 +28,7 @@ There are two kinds:
   computer, such as `http://127.0.0.1:9000/mcp` (MCP calls this *Streamable HTTP*).
 
 **With questions.** Type `/mcp` in a chat and choose "Add an MCP server", or run `dalal mcp add` in a
-terminal. Dalal asks for the command or address, a name and a timeout. It then starts the server once,
+terminal. The tab Tools of `/configure` has a switch for each server, and adds and removes them too. Dalal asks for the command or address, a name and a timeout. It then starts the server once,
 shows the tools it found, and saves it. If that fails, you can change the settings and try again. In a
 chat you can use the new server at once.
 

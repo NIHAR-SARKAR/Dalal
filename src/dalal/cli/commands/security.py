@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 from rich.text import Text
 
-from dalal.cli.prompts import Cancelled, Choice, confirm
+from dalal.cli.commands.setup import Setup
+from dalal.cli.prompts import Cancelled, Choice, Prompts, confirm
 from dalal.cli.render import safe_text
 from dalal.core.guard import ClassifierError, judge_command, judge_text
 from dalal.core.permissions import Mode
@@ -89,15 +90,18 @@ async def _menu(repl: Repl) -> None:
             return
 
 
-async def _switch(repl: Repl, on: bool) -> None:
-    if not on and not await confirm(
-        repl.prompts,
+async def confirm_off(prompts: Prompts) -> bool:
+    return await confirm(
+        prompts,
         "Turn the security check off?",
         help="In chats and scheduled tasks. What asks for your permission stays the same.",
         default=False,
-    ):
-        return
-    _save(repl, {"enabled": on})
+    )
+
+
+async def _switch(repl: Repl, on: bool) -> None:
+    if on or await confirm_off(repl.prompts):
+        _save(repl, {"enabled": on})
 
 
 async def _classifier(repl: Repl, saved: SecuritySettings) -> None:
@@ -142,16 +146,19 @@ def _problem_of_address(value: str) -> str | None:
 
 
 def _save(repl: Repl, changes: dict[str, Any]) -> None:
-    """Counts at once, and for later chats and tasks."""
-    from dalal.cli.startup import set_guard
+    save_security(repl.setup, changes)
 
-    path = repl.setup.config_path
+
+def save_security(setup: Setup, changes: dict[str, Any]) -> None:
+    """Counts at once, and for later chats and tasks."""
+    path = setup.config_path
     data = read_security(path).model_dump(exclude_defaults=True) | changes
     saved = SecuritySettings.model_validate(data)
     save_user_config(path, {"security": saved.model_dump(exclude_defaults=True) or None})
-    set_guard(repl.agent.guard, saved)
+    if setup.chat is not None:
+        setup.chat.use_security(saved)
     state = f"on, {level_name(saved.threshold)}" if saved.enabled else "off"
-    repl.setup.note(f"The security check is {state}.", "primary", repl.glyphs.tick)
+    setup.note(f"The security check is {state}.", "primary", setup.glyphs.tick)
 
 
 def _log(repl: Repl) -> None:

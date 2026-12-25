@@ -2,20 +2,33 @@
 [Back to the README](../README.md)
 
 ## Set it up
-![The setup menu, opened inside a chat with /configure](../assets/configure.png)
+![The settings, opened inside a chat with /configure. The tab Tools shows what each tool costs](../assets/configure.png)
 
-`dalal configure`, or `/configure` in a chat, opens a menu:
+`dalal configure`, or `/configure` in a chat, shows all settings in four tabs:
 
-- **Model and provider:** choose a service, enter its key, and pick a model from its list. Each one
-  you set up is saved under a name, so you can switch between them.
-- **Switch to a saved model,** or forget one. In a chat, `/model` does the same.
-- **Add an MCP server,** and once you have one, turn servers on or off or remove them.
-- **Chat settings:** the permission mode and the colours.
-- **About you** and **Browser,** see [About you](profile.md) and [Search and browser](browser.md).
+| Tab | What is there |
+| --- | --- |
+| **Model** | the service, its key and the model; saved models, to switch or forget them (in a chat, `/model` does the same); steps in one turn; where keys are kept |
+| **Tools** | how many tokens go with every request; the built-in tools, on or off; [MCP servers](mcp.md); the [browser](browser.md) |
+| **Chat** | when to ask first; the [check for attacks](security.md); colours; animations; what a new [research](research.md) starts with |
+| **You** | what Dalal knows [about you](profile.md), its tone and your rules |
 
-Run it again at any time. Your current values are filled in, so Enter keeps them, and Esc leaves a
-step without saving it. Before it saves a model it can send a short test message, which costs a few
-tokens and shows whether the key, the address and tool use all work.
+| Key | What it does |
+| --- | --- |
+| ← → | the tab before or after |
+| ↑ ↓ | moves between the rows |
+| Enter | the next value, or opens a row with ▸ or → |
+| Space | on or off. On a row with ▸ it switches everything in it |
+| any letter | searches the settings of all tabs, Esc ends the search |
+| Esc | saves what you changed and closes. In a chat you are asked how long it counts |
+| Ctrl+C | closes and saves nothing |
+
+It fits a small window too, from about 40 columns, such as a phone's.
+
+**Model and provider** asks which service, its key and the model. Each one you set up is saved under a name, so you
+can switch between them. Your current values are filled in, so Enter keeps them, and Esc goes back without saving.
+Before it saves a model it can send a short test message, which costs a few tokens and shows whether the key, the
+address and tool use all work.
 
 In a chat, changes work from your next message and the conversation goes on. After a change of
 service, key or MCP servers the model no longer has its private reasoning from before, but it still
@@ -71,7 +84,7 @@ then where it saved the key you typed.
   `~/.config/dalal/secrets.yaml`. Only your account can read that file, but it is **not encrypted**,
   so do not share or commit it. If you say no, the key is forgotten when you leave Dalal.
 
-To use the file even where there is a keyring, add `key_storage: file` to your own `config.yaml`.
+To use the file even where there is a keyring, choose "file" for "Where keys are kept" in the tab Model, or add `key_storage: file` to your own `config.yaml`.
 To remove a key from the file, delete its line.
 
 The agent's file tools refuse to open `secrets.yaml`, and known keys are hidden from what the agent

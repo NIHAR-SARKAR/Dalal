@@ -18,8 +18,12 @@ from dalal.cli.commands.browser import OPTIONS as BROWSER_OPTIONS
 from dalal.cli.commands.browser import browser
 from dalal.cli.commands.configure import (
     AUTO_WARNING,
+    TOKENS,
+    TOOL_OPTIONS,
+    TOOLS,
     active_profile,
-    configure,
+    ask_tokens,
+    choose_tools,
     model_choices,
     profile_choices,
 )
@@ -29,6 +33,7 @@ from dalal.cli.commands.scheduler import OPTIONS
 from dalal.cli.commands.security import OPTIONS as SECURITY
 from dalal.cli.commands.security import level_name, security
 from dalal.cli.commands.servers import manage_servers
+from dalal.cli.commands.settings import configure
 from dalal.cli.prompts import Cancelled, Choice, confirm, split_words
 from dalal.cli.render import safe_text
 from dalal.cli.repl import Repl
@@ -38,6 +43,7 @@ from dalal.mcp.lookup import CALL, LOOK_UP
 from dalal.plugins.loader import PluginCommand, Plugins
 from dalal.recipes import Parameter, RecipeError, pick_recipe
 from dalal.storage.config import read_profiles
+from dalal.tools.on_demand import ON_DEMAND
 from dalal.tools.workspace import Workspace
 
 _REQUEST_CHARS = 60
@@ -53,7 +59,7 @@ def builtin_commands() -> CommandRegistry:
     registry.add("mode", "Choose when to ask: /mode [name]", _mode)
     registry.add("admin", "Run everything: /admin [on|off|list|forget]", admin, ADMIN_OPTIONS)
     registry.add("security", "The check for attacks: on, off, log, try", security, SECURITY)
-    registry.add("tools", "List the tools", _tools)
+    registry.add("tools", "List the tools, or turn built-in ones on or off", _tools, TOOL_OPTIONS)
     registry.add("mcp", "See, add, restart or switch MCP servers", _mcp)
     registry.add("skills", "List skills, or load one: /skills [name]", _skills)
     registry.add("recipe", "List recipes, or run one: /recipe [name] [key=value]", _recipe)
@@ -66,6 +72,7 @@ def builtin_commands() -> CommandRegistry:
     registry.add("resume", "Go on with an earlier chat: /resume [id]", _resume)
     registry.add("clear", "Start a new conversation", _clear)
     registry.add("cls", "Clear the screen and keep the conversation", _cls)
+    registry.add("tokens", "Tell the model less about its tools: /tokens [low]", _tokens, TOKENS)
     registry.add("theme", "Change colours: /theme [auto|dark|light]", _theme)
     registry.add("exit", "Leave", _exit)
     return registry
@@ -218,25 +225,49 @@ async def _mode(repl: Repl, name: str) -> None:
     await repl.setup.save({"mode": str(mode)}, f"{mode}: {MODE_HELP[mode]}")
 
 
-async def _tools(repl: Repl, _: str) -> None:
+async def _tools(repl: Repl, rest: str) -> None:
+    word, *names = rest.replace(",", " ").split() or [""]
+    if word == "choose":
+        await choose_tools(repl.setup)
+        return
+    if word:
+        await _switch_tools(repl, word, names)
+        return
     with repl.busy("Starting MCP servers"):
-        rows = [
+        known = [
             (spec.name, safe_text(f"[{spec.risk}] {spec.description}"))
             for source in repl.tools
             for spec in await source.list_tools()
             if spec.name not in (LOOK_UP, CALL)
         ]
-        shown = {name for name, _ in rows}
-        later = [
+        shown = {name for name, _ in known}
+        rows = [row for row in known if row[0] not in ON_DEMAND]
+        later = [row for row in known if row[0] in ON_DEMAND]
+        later += [
             (spec.name, safe_text(f"[{spec.risk}] {spec.description}"))
             for status in repl.mcp.statuses()
             for spec in await repl.mcp.tools_of(status.name)
             if spec.name not in shown
         ]
     repl.show(_rows(rows))
+    if off := repl.settings.disabled_tools:
+        _say(repl, f"\nTurned off: {', '.join(sorted(off))}. /tools on NAME turns one on.")
     if later:
         _say(repl, "\nThe model sees only the names of these, and looks up the rest when needed:")
         repl.show(_rows(later))
+
+
+async def _switch_tools(repl: Repl, word: str, names: list[str]) -> None:
+    unknown = [name for name in names if name not in TOOLS]
+    if word not in {"on", "off"} or not names or unknown:
+        what = f"There is no built-in tool {safe_text(unknown[0])}. " if unknown else ""
+        known = ", ".join(TOOLS)
+        repl.show(f"{what}Use /tools off NAME, /tools on NAME or /tools choose: {known}", "warning")
+        return
+    off: set[str] = set(repl.settings.disabled_tools)
+    off = off | set(names) if word == "off" else off - set(names)
+    await repl.use({"disabled_tools": sorted(off)})
+    _say(repl, f"{', '.join(names)}: {word}, for this chat. /tools choose can keep it.")
 
 
 async def _mcp(repl: Repl, _: str) -> None:
@@ -375,6 +406,8 @@ async def _status(repl: Repl, _: str) -> None:
                 ("server", repl.settings.effective_base_url),
                 ("model", repl.provider.model),
                 ("mode", str(repl.agent.policy.mode)),
+                ("token use", repl.settings.tokens),
+                ("tools off", ", ".join(sorted(repl.settings.disabled_tools)) or "none"),
                 ("security", level_name(guard.threshold) if guard.enabled else "check is off"),
                 ("folder", str(repl.folder)),
                 ("context", f"{repl.context_label()} of {window or 'an unknown limit'}"),
@@ -426,6 +459,18 @@ async def _clear(repl: Repl, _: str) -> None:
 async def _cls(repl: Repl, _: str) -> None:
     repl.clear_screen()
     await repl.show_home()
+
+
+async def _tokens(repl: Repl, name: str) -> None:
+    if not name:
+        name = await ask_tokens(repl.setup)
+        await repl.setup.save({"tokens": name}, f"Token use: {name}")
+        return
+    if name not in TOKENS:
+        repl.show("Use /tokens normal or /tokens low.", "warning")
+        return
+    await repl.use({"tokens": name})
+    _say(repl, f"Token use: {name}, for this chat.")
 
 
 async def _theme(repl: Repl, name: str) -> None:

@@ -73,7 +73,7 @@ async def add_server(setup: Setup) -> None:
             break
     save_user_config(setup.config_path, {"extensions": {**raw, name: server}})
     if setup.chat is not None and await confirm(
-        ask, "Use it in this chat too?", help=_history_note(setup.chat)
+        ask, "Use it in this chat too?", help=history_note(setup.chat)
     ):
         await _start(
             setup, setup.chat, name, merge({"extensions": {name: server}}).extensions[name]
@@ -177,28 +177,19 @@ async def _try_server(setup: Setup, name: str, server: dict[str, Any]) -> bool:
     return True
 
 
-async def toggle_servers(setup: Setup) -> None:
-    raw, own = _own_servers(setup)
-    if setup.chat is None:
-        on = [name for name, server in own.items() if server.enabled]
-    else:
-        on = [s.name for s in setup.chat.mcp.statuses() if s.name in own]
-    chosen = await setup.prompts.select_many(
-        "MCP servers",
-        [Choice(name, name, _where(raw[name])) for name in own],
-        help="Which ones should run?" if setup.chat else "Which ones should start with a chat?",
-        chosen=on,
-    )
-    await _switch(setup, {name: name in chosen for name in own}, set(on))
+async def switch_servers(
+    setup: Setup, wanted: Mapping[str, bool], on: set[str], *, always: bool | None = None
+) -> None:
+    """Turn servers on or off, in the open chat and, if the user wants, in new ones.
 
-
-async def _switch(setup: Setup, wanted: Mapping[str, bool], on: set[str]) -> None:
-    """Turn servers on or off, in the open chat and, if the user wants, in new ones."""
-    raw, own = _own_servers(setup)
+    `on` are those that run now. `always` is the user's answer, if there was a question already.
+    """
+    raw, own = own_servers(setup)
     chat = setup.chat
-    always = False
-    if wanted.keys() <= own.keys():  # a project's servers are not the user's to change
-        always = await setup.ask_scope(_history_note(chat) if chat else "")
+    if not wanted.keys() <= own.keys():  # a project's servers are not the user's to change
+        always = False
+    elif always is None:
+        always = await setup.ask_scope(history_note(chat))
     if always:
         changed = {n: {**raw[n], "enabled": state} for n, state in wanted.items()}
         save_user_config(setup.config_path, {"extensions": {**raw, **changed}})
@@ -217,7 +208,7 @@ async def _switch(setup: Setup, wanted: Mapping[str, bool], on: set[str]) -> Non
 async def remove_server(setup: Setup) -> None:
     raw = dict(read_config(setup.config_path).get("extensions") or {})
     name = await setup.prompts.select(
-        "Remove which MCP server?", [Choice(n, n, _where(s)) for n, s in raw.items()]
+        "Remove which MCP server?", [Choice(n, n, where_from(s)) for n, s in raw.items()]
     )
     if await confirm(setup.prompts, f"Remove {name}?", default=False):
         del raw[name]
@@ -227,14 +218,15 @@ async def remove_server(setup: Setup) -> None:
         setup.note(f"Removed {name}.", "primary", setup.glyphs.tick)
 
 
-def _own_servers(setup: Setup) -> tuple[dict[str, Any], dict[str, ServerConfig]]:
+def own_servers(setup: Setup) -> tuple[dict[str, Any], dict[str, ServerConfig]]:
     """The user's servers as written and as read, without those a project defines itself."""
     raw = dict(read_config(setup.config_path).get("extensions") or {})
     own = merge({"extensions": raw}).extensions
     return raw, {n: s for n, s in own.items() if n not in setup.project_servers}
 
 
-def _where(server: Mapping[str, Any]) -> str:
+def where_from(server: Mapping[str, Any]) -> str:
+    """Its address or command."""
     if server.get("type") == "http":
         return str(server.get("url", ""))
     return " ".join(map(str, [server.get("command", ""), *(server.get("args") or [])]))
@@ -243,8 +235,8 @@ def _where(server: Mapping[str, Any]) -> str:
 # --- in a chat ---
 
 
-def _history_note(chat: Chat) -> str:
-    if not chat.has_history:
+def history_note(chat: Chat | None) -> str:
+    if chat is None or not chat.has_history:
         return ""
     return (
         "The conversation stays. But with other tools the next message costs a little more, "
@@ -273,7 +265,7 @@ async def manage_servers(setup: Setup) -> None:
         with setup.busy("Starting MCP servers"):
             await chat.mcp.wait()
         statuses = {s.name: s for s in chat.mcp.statuses()}
-        names = list(dict.fromkeys([*chat.mcp.known, *statuses, *_own_servers(setup)[1]]))
+        names = list(dict.fromkeys([*chat.mcp.known, *statuses, *own_servers(setup)[1]]))
         choices = [Choice(name, name, _state(statuses.get(name))) for name in names]
         choices += [Choice("+", "Add an MCP server"), Choice("", "Done")]
         try:
@@ -327,14 +319,14 @@ async def _manage(setup: Setup, chat: Chat, name: str, status: ServerStatus | No
     elif action == "restart":
         await _start(setup, chat, name, chat.mcp.known[name])
     elif action:
-        await _switch(setup, {name: action == "on"}, {name} if status else set())
+        await switch_servers(setup, {name: action == "on"}, {name} if status else set())
 
 
 async def _set_details(
     setup: Setup, chat: Chat, name: str, when: Literal["always", "on_demand"]
 ) -> None:
-    raw, own = _own_servers(setup)
-    if name in own and await setup.ask_scope(_history_note(chat)):
+    raw, own = own_servers(setup)
+    if name in own and await setup.ask_scope(history_note(chat)):
         changed = {**raw[name], "tool_details": when}
         save_user_config(setup.config_path, {"extensions": {**raw, name: changed}})
     chat.mcp.set_details(name, when)

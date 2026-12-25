@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from typer.testing import CliRunner, Result
 from dalal.browser.tools import NAMES as WEB
 from dalal.cli import app as app_module
 from dalal.cli import startup
+from dalal.cli.mentions import day_note, typed_part
 from dalal.core.context import Session
 from dalal.core.messages import Message
 from dalal.core.ports import ToolSource
@@ -190,7 +192,8 @@ def test_run_json_and_stdin(home: Path, model: Callable[..., ReplProvider]) -> N
     events = [json.loads(line) for line in result.stdout_bytes.decode().splitlines()]
     assert events[0] == {"type": "turn_started", "user_input": "from stdin ✓"}
     assert events[-1] == {"type": "turn_finished", "reason": "completed"}
-    assert provider.requests[0][0].text == "from stdin ✓"
+    sent = provider.requests[0][0].text
+    assert sent == f"from stdin ✓\n\n{day_note(date.today())}"
 
 
 def test_run_failures(home: Path, model: Callable[..., ReplProvider]) -> None:
@@ -208,7 +211,7 @@ def test_run_recipe(home: Path, model: Callable[..., ReplProvider]) -> None:
     write(cfg.user_config_dir() / "recipes/greet.yaml", recipe)
     provider = model(reply("hi"), reply("hi"))
     assert dalal("run", "--recipe", "greet", "-p", "who=Ada = x").exit_code == 0
-    assert provider.requests[0][0].text == "Greet Ada = x"
+    assert typed_part(provider.requests[0][0].text) == "Greet Ada = x"
     missing = dalal("run", "--recipe", "greet")
     assert missing.exit_code == 2 and "who" in missing.stderr
     assert dalal("run").exit_code == 2

@@ -24,7 +24,7 @@ import pytest
 
 from dalal.browser import driver, session
 from dalal.browser.driver import BrowserError, driver_folder, fetch_driver, find_browser
-from dalal.browser.search import search_service
+from dalal.browser.search import Hit, search_service
 from dalal.browser.session import Browser, _hits, _shorter, is_private
 from dalal.browser.tools import ACT, LOOK, NAMES, OPEN, SEARCH, BrowserTools
 from dalal.cli import startup
@@ -377,6 +377,12 @@ async def test_the_search_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, search_server: str
 ) -> None:
     monkeypatch.setattr(session, "search_service", partial(search_service, url=search_server))
+
+    async def refuses(query: str, count: int) -> list[Hit]:
+        raise BrowserError("DuckDuckGo gave no results.")
+
+    monkeypatch.setattr(session, "search_duckduckgo", refuses)
+    monkeypatch.setattr(session, "_SEARCH_GAP", 0.0)
     browser = Browser(tmp_path)
     tools = BrowserTools(browser, on=True)
     assert [t.name for t in await tools.list_tools()] == [SEARCH]  # it needs no browser

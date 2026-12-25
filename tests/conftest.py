@@ -33,3 +33,4 @@ def nobody_in_particular(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
         raise AssertionError("tests make no real searches")
 
     monkeypatch.setattr(session, "search_service", no_search)
+    monkeypatch.setattr(session, "search_duckduckgo", no_search)

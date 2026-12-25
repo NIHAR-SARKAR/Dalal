@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 
 from rich.console import Console
 
+from dalal.cli.mentions import NOTE
 from dalal.cli.render import alert_text, describe_call, safe_text
 from dalal.cli.startup import Runtime, warn
 from dalal.core import events as ev
@@ -65,6 +66,9 @@ async def run_once(
                 for problem in await runtime.plugins.publish(event):
                     warn(console, problem)
                 if as_json:
+                    if isinstance(event, ev.TurnStarted):  # without what Dalal added
+                        asked = event.user_input.partition(f"\n\n{NOTE}")[0]
+                        event = event.model_copy(update={"user_input": asked})
                     write(event.model_dump_json() + "\n")
                     continue
                 match event:

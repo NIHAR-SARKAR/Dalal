@@ -28,12 +28,16 @@ _BLOCK_FLAPS = "▀▄█▌▐░▒▓"
 _BLOCKS = frozenset("█▀▄▌▐▖▗▘▙▚▛▜▝▞▟")
 
 
+def blend(start: str, end: str, amount: float) -> str:
+    """A colour between two others, all written like #229977."""
+    amount = min(1.0, max(0.0, amount))
+    pairs = zip(bytes.fromhex(start[1:]), bytes.fromhex(end[1:]), strict=True)
+    return "#" + "".join(f"{round(a + (b - a) * amount):02x}" for a, b in pairs)
+
+
 def mix(palette: Palette, amount: float) -> Style:
     """A colour from the palette's gradient: 0 is its dark end, 1 its bright end."""
-    amount = min(1.0, max(0.0, amount))
-    start, end = (Color.parse(c).get_truecolor() for c in palette.gradient)
-    red, green, blue = (round(a + (b - a) * amount) for a, b in zip(start, end, strict=True))
-    return Style(color=Color.from_rgb(red, green, blue))
+    return Style(color=Color.parse(blend(*palette.gradient, amount)))
 
 
 def gradient(text: str, palette: Palette, *, bold: bool = False) -> Text:

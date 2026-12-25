@@ -29,15 +29,17 @@ In the chat, type `/` for commands:
 
 | Command | What it does |
 | --- | --- |
-| `/configure` | changes any setting without leaving the chat |
+| `/configure` | all settings in four tabs, see [Set it up](models.md#set-it-up) |
 | `/profile` | what Dalal knows about you, and how it talks, see [About you](profile.md) |
 | `/security` | the check for attacks and dangerous commands, see [Security check](security.md) |
 | `/browser` | sets up web pages, signs in, searches, see [Search and browser](browser.md) |
 | `/research` | researches a topic in rounds and writes a report, see [Research](research.md) |
 | `/model` | another model, or one you saved, such as from Azure to Ollama |
 | `/mode`, `/theme` | when to ask, and the colours |
+| `/tokens` | `low` tells the model less about its tools, so each message costs less |
 | `/mcp` | shows [MCP servers](mcp.md): see their tools, restart, turn on or off, add one |
-| `/tools`, `/skills`, `/recipe` | what the model can use |
+| `/tools` | the tools of the model. `/tools choose` turns built-in ones on or off, see below |
+| `/skills`, `/recipe` | instructions and saved requests |
 | `/scheduler` | plans tasks for later and shows them, see [Scheduled tasks](scheduler.md) |
 | `/undo` | puts back the files that the last request changed |
 | `/doctor` | looks for problems with the setup |
@@ -53,7 +55,8 @@ ones. With a value, such as `/mode auto` or `/model Azure`, it is for this chat 
 
 In the terminal: `dalal`, `run`, `session`, `scheduler`, `configure`, `mcp`, `skills`, `recipe`, `plugins`,
 `profile`, `browser`, `info` and `doctor`. Add `--help` to any of them. Options for a chat: `--provider`, `--model`, `--mode`, `--theme`
-and `--no-anim`, which turns all animation off. Setting `NO_COLOR` turns the colours off.
+and `--no-anim`, which turns all animation off. To keep it off, use the tab Chat of `/configure`, or `animations: false`
+in your `config.yaml`. Setting `NO_COLOR` turns the colours off.
 
 **Files.** Type `@` and part of a name, and press Enter to take the first match: `explain @src/app.py`.
 Dalal sends the file's text with your message, so the model does not have to look for it. This works
@@ -68,10 +71,24 @@ when you leave Dalal, so keep using Git for work that matters.
 sends the conversation again, so the first number can be much larger than your message. The part
 "from cache" usually costs less. Dalal does not show money, because it does not know your prices.
 
-**Fewer tokens.** Every message carries the descriptions of all tools. To keep that small, Dalal sends
-only the names of a large MCP server's tools, and the model looks up the ones it needs. The first use
-of a tool then takes one more step. If your model does not find its tools, choose the server in `/mcp`
+**Fewer tokens.** The model remembers nothing between requests, so even a "hi" carries the instructions and the
+descriptions of the tools. To keep that small, Dalal only names the tools that few chats need: clicking and typing
+on web pages, the scheduler, research, what to remember about you, and those of a large MCP server. The model looks
+up the ones it needs, which you see as a line such as "look up scheduler". The first use of a tool then takes one
+more step. `/tools` shows which are only named. If your model does not find the tools of a server, choose it in `/mcp`
 and then "Send tool details every time". Turning off servers you do not need helps too.
+
+The tab Tools of `/configure` shows about how many tokens go with every request, and how many each tool adds. The number
+changes while you turn things on and off, so you see what it saves before you save it.
+
+`/tokens low` shortens the descriptions of the other tools as well, which suits questions and small tasks. The model
+then gets less advice, so go back to `/tokens normal` if it makes mistakes. Your permissions stay the same.
+
+**Turn off tools you do not want.** The tab Tools of `/configure` has a switch for each built-in tool, and one for all
+file tools or all web tools together. `/tools choose` lists them to tick. `/tools off shell` and `/tools on shell` do it for this chat only. In your `config.yaml` it is
+`disabled_tools: [shell, web_act]`. It counts for chats, `dalal run` and scheduled tasks, and each tool less saves tokens.
+Commands that you type, such as `/research` or `/browser search`, still work. Turning off `web_search` does not keep
+the model off the internet if it may still run commands or open pages.
 
 **When something does not work,** run `/doctor`, or `dalal doctor` if the chat does not open. It
 checks the key, the address, the model and each MCP server, and says how to fix what is wrong. It

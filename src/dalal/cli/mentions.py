@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
@@ -86,6 +87,11 @@ def attach(text: str, root: Path, redact: Callable[[str], str]) -> Attached:
 
 NOTE = "(Note from Dalal: "
 """Starts what Dalal adds to a message to keep the model informed."""
+
+
+def day_note(day: date) -> str:
+    """Models do not know the date, or are told that of another time zone."""
+    return f"{NOTE}today is {day:%A, %Y-%m-%d}.)"
 
 
 def typed_part(text: str) -> str:
