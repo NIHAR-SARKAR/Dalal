@@ -46,12 +46,17 @@ class Working:
     process: Process
 
 
-def command(run_id: str) -> list[str]:
-    """How to start this same Dalal for one run."""
+def own_command(*args: str) -> list[str]:
+    """How to start this same Dalal, installed or as the packaged program."""
     if getattr(sys, "frozen", False):
-        return [sys.executable, "scheduler", "exec", run_id]
-    # -P: a file called dalal.py in the task's folder must not be taken for this program.
-    return [sys.executable, "-P", "-m", "dalal", "scheduler", "exec", run_id]
+        return [sys.executable, *args]
+    # -P: a file called dalal.py in the working folder must not be taken for this program.
+    return [sys.executable, "-P", "-m", "dalal", *args]
+
+
+def command(run_id: str) -> list[str]:
+    """How to start one run."""
+    return own_command("scheduler", "exec", run_id)
 
 
 def launch(argv: Sequence[str], folder: Path) -> Process:

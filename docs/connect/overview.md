@@ -16,7 +16,10 @@ computer, in a folder that you choose.
 Telegram is the easiest to start with.
 
 ## Install
-Each app needs a few extra packages. You do not have to install them yourself: when you add a connector, Dalal asks once and
+With the program from the install command (`curl` or `irm`), there is nothing to install: it has all chat apps since version 0.8.1. The rest is for Dalal installed
+with `uv` or `pip`.
+
+There, each app needs a few extra packages. You do not have to install them yourself: when you add a connector, Dalal asks once and
 gets them. This needs `uv` or `pip`, and an installation of Dalal with one of them. After `uv tool upgrade` or a new
 installation Dalal may ask again.
 
@@ -26,8 +29,7 @@ To have them from the start, name the app when you install Dalal:
 uv tool install --force "dalal-agent[telegram] @ git+https://github.com/NIHAR-SARKAR/Dalal"
 ```
 
-`connect-all` takes all of them. From a folder with the source: `uv tool install --force --editable ".[connect-all]"`. The
-single program file that the install scripts download has no chat apps and cannot add them.
+`connect-all` takes all of them. From a folder with the source: `uv tool install --force --editable ".[connect-all]"`.
 
 ## Set it up in the settings
 Run `dalal configure`, or type `/configure` in a chat, and open the tab **Connectors** (in a small window: Apps):

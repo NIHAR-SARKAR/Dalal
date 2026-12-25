@@ -363,7 +363,9 @@ Guide: `docs/connect/`. A front end for chat apps. Each chat is an `Agent` with 
   lost connection, so `channels/irc.py` brings its own TLS context and ends such a session.
 - Missing packages are installed after a yes when a connector is added (`packages.py`), with uv or pip, into the Python that runs
   Dalal, outside the project's folder and without keys in the environment.
-- Libraries are extras and are imported by name, so other installations and the packaged program do not have them.
+- Libraries are extras and are imported by name, so other installations do not have them. The
+  packaged program has all of them (about 2 to 4 MB), because it cannot add packages and uv does not work in Termux.
+  `dalal info` lists them, and the release checks that.
 - `connect: {...}` is read only from the user's own config. It names variables. Typed tokens are kept like keys, as
   `connect:APP:NAME`. Shell commands do not inherit these variables.
 

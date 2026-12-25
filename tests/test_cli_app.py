@@ -88,6 +88,7 @@ def test_info_ignores_untrusted_project_files(home: Path) -> None:
     assert before.exit_code == 0
     assert "2 not trusted" in before.output and "smart" in before.output
     assert "theirs" not in before.output
+    assert "telegram, discord, whatsapp, line, irc" in before.output  # the release checks this
     assert "found" in before.output and "the-secret-key" not in before.output
     startup.project_trust().trust(home, read_project(home).fingerprint)
     after = dalal("info").output

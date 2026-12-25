@@ -9,7 +9,6 @@ import asyncio
 import functools
 import os
 import re
-import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -36,7 +35,7 @@ from dalal.connect.packages import PACKAGES, install, install_command
 from dalal.connect.registry import WEBHOOKS, adapter_class, install_hint, is_installed
 from dalal.connect.store import ConnectStore, GatewayState, Refused
 from dalal.core.permissions import MODE_HELP, Mode
-from dalal.scheduler.runner import launch
+from dalal.scheduler.runner import launch, own_command
 from dalal.storage import config as cfg
 from dalal.storage.secrets import Redactor, SecretStore, SecretStoreError
 
@@ -125,8 +124,8 @@ def start_hidden(only: str = "") -> dict[str, str]:
     from dalal.cli.connecting import audit_log
 
     store = _store()
-    argv = [sys.executable, "-P", "-m", "dalal", "connect", "start", "--quiet"]
-    process = launch([*argv, *(["--only", only] if only else [])], Path.cwd())
+    argv = own_command("connect", "start", "--quiet", *(["--only", only] if only else []))
+    process = launch(argv, Path.cwd())
     until = time.monotonic() + _START_SECONDS
     while time.monotonic() < until:
         if process.poll() is not None:

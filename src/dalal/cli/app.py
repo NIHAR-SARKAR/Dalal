@@ -67,6 +67,8 @@ from dalal.cli.startup import (
     task_store,
 )
 from dalal.cli.theme import pick_glyphs, pick_palette
+from dalal.connect.config import NAMES
+from dalal.connect.registry import is_installed
 from dalal.core.context import Session
 from dalal.core.permissions import Mode
 from dalal.plugins.loader import Plugins, plugins_available
@@ -350,6 +352,7 @@ def info() -> None:
         "python": platform.python_version(),
         "system": platform.platform(),
         "shell": find_shell(),
+        "chat apps": ", ".join(name for name in NAMES if is_installed(name)) or "none installed",
         "config": str(config_path()),
         "sessions": str(cfg.user_data_dir() / "sessions.db"),
         "about you": str(workspace_folder()),

@@ -19,6 +19,7 @@ from packaging.utils import parse_wheel_filename
 
 ROOT = Path(__file__).resolve().parent.parent
 SYSTEMS = {"win32": "windows", "linux": "linux"}
+CHAT_APPS = ("telegram", "discord", "whatsapp", "line", "irc")
 CPUS = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
 
 
@@ -71,7 +72,9 @@ def main() -> None:
             f"--distpath={ROOT / 'dist'}",
             f"--workpath={ROOT / 'build'}",
             f"--specpath={ROOT / 'build'}",
-            "--exclude-module=fastapi",  # only for chat apps, which the program does not have
+            # The chat apps are imported by name, so PyInstaller does not see them by itself.
+            *(f"--hidden-import=dalal.connect.channels.{app}" for app in CHAT_APPS),
+            "--copy-metadata=pydle",  # it looks up its own version
             "--log-level=WARN",
         ]
     )

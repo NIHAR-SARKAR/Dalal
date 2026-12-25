@@ -189,14 +189,13 @@ More in the [research guide](docs/research.md).
 
 ## From Telegram, Discord, WhatsApp, LINE and IRC
 ```
-uv tool install --force "dalal-agent[telegram] @ git+https://github.com/NIHAR-SARKAR/Dalal"
 dalal connect add telegram
 dalal connect start
 ```
 
 **Dalal Connect** answers in your chat app with the same model, tools and MCP servers, from a folder on your computer.
 `/configure` has a tab **Connectors** to add several apps and choose the active one. Nobody can use it until you add them. It asks before it changes something, with buttons where the app has them, and only
-the person who asked can say yes. The single program file has no chat apps, so this needs [uv](https://docs.astral.sh/uv/).
+the person who asked can say yes.
 
 More in the guide to [Dalal Connect](docs/connect/overview.md).
 

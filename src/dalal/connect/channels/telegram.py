@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import warnings
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -77,7 +78,11 @@ class TelegramAdapter(BaseChannelAdapter):
 
     def _make(self) -> Application[Any, Any, Any, Any, Any, Any]:
         builder = ApplicationBuilder().token(self.context.secrets["token"])
-        return builder.base_url(f"{self.api}/bot").base_file_url(f"{self.api}/file/bot").build()
+        builder = builder.base_url(f"{self.api}/bot").base_file_url(f"{self.api}/file/bot")
+        with warnings.catch_warnings():
+            # It does not recognise its own files in the packaged program, and complains.
+            warnings.filterwarnings("ignore", message=".*should be built via")
+            return builder.build()
 
     async def probe(self) -> str:
         bot = self._make().bot

@@ -19,13 +19,11 @@ _LIBRARIES = {
     "irc": ("pydle",),
 }
 WEBHOOKS = frozenset({"whatsapp", "line"})
-_SOURCE = "git+https://github.com/NIHAR-SARKAR/Dalal"
 
 
 def install_hint(name: str) -> str:
     if getattr(sys, "frozen", False):
-        command = f'uv tool install --force "dalal-agent[{name}] @ {_SOURCE}"'
-        return f"The downloaded program has no chat apps. Install Dalal with uv: {command}"
+        return f"This program was built without {LABELS[name]}. Install the newest version."
     return (
         f"{LABELS[name]} needs more packages. Dalal gets them when you run "
         f"`dalal connect add {name}`, or add it in /settings, tab Connectors."
@@ -33,8 +31,6 @@ def install_hint(name: str) -> str:
 
 
 def is_installed(name: str) -> bool:
-    if getattr(sys, "frozen", False):
-        return False
     return all(find_spec(library) is not None for library in _LIBRARIES[name])
 
 
@@ -48,6 +44,6 @@ def adapter_class(name: str) -> type[BaseChannelAdapter]:
         logger = logging.getLogger(library)
         logger.addHandler(logging.NullHandler())
         logger.propagate = False
-    # By name, so that the packaged program does not take in every library.
+    # By name, because only the libraries of the chosen app have to be there.
     found: type[BaseChannelAdapter] = import_module(f"dalal.connect.channels.{name}").ADAPTER
     return found
