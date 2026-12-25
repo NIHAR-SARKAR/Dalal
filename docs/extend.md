@@ -77,6 +77,6 @@ dalal plugins list
 - **A plugin runs with all your rights and can read your keys.** Install only those you trust.
 - To turn one off, add `disabled_plugins: [hello]` to your config file.
 - Plugins should not print. Use `context.print` in a command, or return text from a tool.
-- The packaged program from a release, Homebrew or winget cannot use plugins.
+- The packaged program from a release or winget cannot use plugins.
 
 The full interface, with comments, is in `src/dalal/plugins/api.py`.

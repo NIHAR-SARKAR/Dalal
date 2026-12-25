@@ -4,7 +4,7 @@
 [MCP](https://modelcontextprotocol.io) is a standard way to give an AI model tools: your files, a
 database, a calendar, a cloud account. An MCP *server* offers the tools. Dalal is the *client*: it
 starts or reaches the servers, tells your model which tools there are, asks you before one is used, and
-shows the result. It does this in a terminal, in the same way on Windows, Linux and macOS.
+shows the result. It does this in a terminal, in the same way on Windows and Linux.
 
 - [Add your first server](#add-your-first-server)
 - [Servers to try](#servers-to-try)
@@ -73,7 +73,7 @@ Set the variable before you start Dalal:
 
 | System | Command |
 | --- | --- |
-| Linux, macOS | `export GITHUB_TOKEN=...` (add it to `~/.bashrc` or `~/.zshrc` to keep it) |
+| Linux | `export GITHUB_TOKEN=...` (add it to `~/.bashrc` or `~/.zshrc` to keep it) |
 | Windows | `setx GITHUB_TOKEN "..."`, then open a new terminal |
 
 A server on your computer does not see your other variables. It gets basic ones, such as `PATH`, and

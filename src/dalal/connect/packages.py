@@ -39,6 +39,12 @@ def install_command(name: str) -> list[str] | None:
     return None
 
 
+def _no_window() -> int:
+    if sys.platform == "win32":
+        return subprocess.CREATE_NO_WINDOW
+    return 0
+
+
 def install(name: str) -> None:
     """Raises SetupError with what the installer said."""
     command = install_command(name)
@@ -57,7 +63,7 @@ def install(name: str) -> None:
             encoding="utf-8",
             errors="replace",
             timeout=_SECONDS,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            creationflags=_no_window(),
         )
     except subprocess.TimeoutExpired:
         raise SetupError(f"Getting the packages for {LABELS[name]} took too long.") from None

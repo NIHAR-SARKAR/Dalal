@@ -1,4 +1,4 @@
-"""Write the winget manifests (needs the Windows program) and the Homebrew formula (all others).
+"""Write the winget manifests. They need the checksum of the Windows program.
 
 python scripts/build_manifests.py --repo OWNER/REPO --tag v0.1.0 --sums SUMS --out OUT
 """
@@ -11,42 +11,6 @@ from pathlib import Path
 
 DESCRIPTION = "Console AI agent and MCP client"
 WINGET_SCHEMA = "1.10.0"
-
-FORMULA = """\
-class Dalal < Formula
-  desc "{description}"
-  homepage "https://github.com/{repo}"
-  version "{version}"
-  license "MIT"
-
-  on_macos do
-    depends_on arch: :x86_64
-    on_intel do
-      url "{url}/dalal-macos-x64"
-      sha256 "{macos_x64}"
-    end
-  end
-
-  on_linux do
-    on_arm do
-      url "{url}/dalal-linux-arm64"
-      sha256 "{linux_arm64}"
-    end
-    on_intel do
-      url "{url}/dalal-linux-x64"
-      sha256 "{linux_x64}"
-    end
-  end
-
-  def install
-    bin.install Dir["dalal-*"].first => "dalal"
-  end
-
-  test do
-    assert_match version.to_s, shell_output("#{{bin}}/dalal info")
-  end
-end
-"""
 
 WINGET = {
     "": """\
@@ -127,8 +91,6 @@ def build(repo: str, tag: str, sums: str) -> dict[str, str]:
     if "windows_x64" in hashes:
         values["windows_x64"] = values["windows_x64"].upper()
         files = {f"{package}{part}.yaml": text.format(**values) for part, text in WINGET.items()}
-    if {"macos_x64", "linux_arm64", "linux_x64"} <= set(hashes):
-        files["dalal.rb"] = FORMULA.format(**values)
     return files
 
 

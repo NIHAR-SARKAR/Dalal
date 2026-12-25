@@ -18,7 +18,7 @@ from packaging.tags import sys_tags
 from packaging.utils import parse_wheel_filename
 
 ROOT = Path(__file__).resolve().parent.parent
-SYSTEMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
+SYSTEMS = {"win32": "windows", "linux": "linux"}
 CPUS = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
 
 

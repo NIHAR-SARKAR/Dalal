@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the dalal program for Linux or macOS into ~/.local/bin.
+# Installs the dalal program for Linux into ~/.local/bin.
 #
 #   DALAL_VERSION       a tag such as v0.1.0 (default: the latest release)
 #   DALAL_INSTALL_DIR   where to put it
@@ -15,8 +15,7 @@ fail() {
 
 main() {
     case "$(uname -s)" in
-    Linux) system=linux ;;
-    Darwin) system=macos ;;
+    Linux) ;;
     *) fail "no build for $(uname -s). On Windows, use install.ps1." ;;
     esac
     case "$(uname -m)" in
@@ -25,17 +24,12 @@ main() {
     armv*) fail "Dalal needs a 64-bit system, and this one is 32-bit ($(uname -m))" ;;
     *) fail "no build for $(uname -m)" ;;
     esac
-    if [ "$system-$cpu" = macos-arm64 ]; then
-        fail "no build for this Mac. Install it with uv: uv tool install git+https://github.com/$REPO"
-    fi
-    if [ "$system" = linux ]; then
-        [ "$(uname -o 2>/dev/null)" != Android ] ||
-            fail "no build for Android itself. In Termux, run this inside a Linux system, such as Kali or Ubuntu"
-        # A Raspberry Pi can have a 64-bit kernel with a 32-bit system on top.
-        [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 64 ] ||
-            fail "Dalal needs a 64-bit system, and this one is 32-bit"
-    fi
-    name="dalal-$system-$cpu"
+    [ "$(uname -o 2>/dev/null)" != Android ] ||
+        fail "no build for Android itself. In Termux, run this inside a Linux system, such as Kali or Ubuntu"
+    # A Raspberry Pi can have a 64-bit kernel with a 32-bit system on top.
+    [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 64 ] ||
+        fail "Dalal needs a 64-bit system, and this one is 32-bit"
+    name="dalal-linux-$cpu"
 
     if [ -n "${DALAL_INSTALL_URL:-}" ]; then
         url=$DALAL_INSTALL_URL

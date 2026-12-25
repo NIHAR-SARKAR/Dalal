@@ -417,10 +417,10 @@ Search order, first wins: `./.dalal/recipes` (part of the trust question), `<con
 A name ending in .yaml or .yml is a path. `run` stops if a value is missing; the chat asks.
 
 ## Package managers
-`scripts/build_manifests.py` writes a Homebrew formula (for your own tap) and winget manifests
-from the checksums of the programs. The release workflow tests, builds and publishes each platform by
+`scripts/build_manifests.py` writes winget manifests from the checksum of the Windows program.
+There are programs for Windows and Linux (x64 and ARM). The release workflow tests, builds and publishes each platform by
 itself (`platform.yml`), each program with its own `.sha256`, so one that fails or waits stops no other.
-The release is hidden until it has a program. The formula comes last, because it names three programs. There is no build for Macs with an ARM processor. The license is MIT.
+The release is hidden until it has a program. The license is MIT.
 
 ## Commands
 Shell: `dalal`, `dalal session [list|resume|export]`, `dalal scheduler [list|add|run]`, `dalal research [start|resume|list|show|log|export|archive|delete|settings]`, `dalal connect [start|stop|restart|status|add|use|remove|users|logs|test]`, `dalal run (-t TEXT | --recipe NAME [-p KEY=VALUE]) [--json]`,
@@ -506,9 +506,9 @@ Scrolling transcript, not full screen. All colours live in `cli/theme.py`.
    Done when: it can fix a failing test in a sample project.
    Status: built. See `docs/development.md` for what is untested.
 2. MCP, skills, context files, sessions, compaction, `run`, install scripts, release CI
-   (test matrix of 3 systems, with Linux on x64 and ARM, PyInstaller binaries with SHA-256 checksums on tags).
+   (tests on Windows, and on Linux with x64 and ARM, PyInstaller binaries with SHA-256 checksums on tags).
    Done when: a third-party MCP server and a custom skill work with no code change.
    Status: built. The repository is https://github.com/NIHAR-SARKAR/Dalal.
-3. Plugins, YAML recipes with parameters, Homebrew and winget manifests.
+3. Plugins, YAML recipes with parameters, winget manifests.
    Done when: an outside package adds a tool and a command.
    Status: built. See `docs/development.md` for what is untested.

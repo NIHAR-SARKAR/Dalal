@@ -2,15 +2,15 @@
 [Back to the README](../README.md)
 
 ## The program
-These commands download the latest release and check its checksum. There are programs for Windows,
-Linux (x64 and ARM) and Macs with an Intel processor. Linux on ARM, such as a Raspberry Pi, must be a
+These commands download the latest release and check its checksum. There are programs for Windows
+and Linux (x64 and ARM), also for servers without a desktop. Linux on ARM, such as a Raspberry Pi, must be a
 64-bit system with glibc 2.35 or newer: Raspberry Pi OS 12, Ubuntu 22.04 or Debian 12. Windows on ARM
-runs the x64 program. On other Macs, use `uv` as shown below.
+runs the x64 program.
 
 Afterwards, run `dalal` in any folder.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh    # Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh    # Linux
 irm https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.ps1 | iex         # Windows PowerShell
 ```
 

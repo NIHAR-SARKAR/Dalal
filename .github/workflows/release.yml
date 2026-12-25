@@ -47,9 +47,6 @@ jobs:
           - name: Linux ARM
             test-on: ubuntu-24.04-arm
             build-on: ubuntu-22.04-arm
-          - name: macOS
-            test-on: macos-15-intel
-            build-on: macos-15-intel
     name: ${{ matrix.name }}
     uses: ./.github/workflows/platform.yml
     permissions:
@@ -57,27 +54,3 @@ jobs:
     with:
       test-on: ${{ matrix.test-on }}
       build-on: ${{ matrix.build-on }}
-
-  # The formula names the macOS and Linux programs, so it is written when all of them exist.
-  homebrew:
-    needs: platform
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Write the formula and add it
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          (cd dist && sha256sum dalal-*) > sums
-          python3 scripts/build_manifests.py --repo "$GITHUB_REPOSITORY" \
-            --tag "$GITHUB_REF_NAME" --sums sums --out manifests
-          gh release upload "$GITHUB_REF_NAME" manifests/dalal.rb \
-            --repo "$GITHUB_REPOSITORY" --clobber

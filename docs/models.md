@@ -80,7 +80,7 @@ The model has to be able to use tools. Models for images, speech or embeddings d
 Dalal looks in this order: the environment (the variables below, or the one named by `api_key_env`),
 then where it saved the key you typed.
 
-- **Windows, macOS and Linux with a desktop:** in the system's keyring, encrypted.
+- **Windows, and Linux with a desktop:** in the system's keyring, encrypted.
 - **Linux without a keyring** (WSL, servers, containers): Dalal asks once whether to save the key in
   `~/.config/dalal/secrets.yaml`. Only your account can read that file, but it is **not encrypted**,
   so do not share or commit it. If you say no, the key is forgotten when you leave Dalal.

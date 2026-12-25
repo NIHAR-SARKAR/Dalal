@@ -5,7 +5,7 @@
 <h1 align="center">Dalal(agent)</h1>
 
 <p align="center"><b>The MCP client that lives in your console.</b><br>
-One command to install. The same on Windows, Linux and macOS.</p>
+One command to install. The same on Windows and Linux, on a desktop or a server.</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -46,7 +46,7 @@ tools by asking in ordinary words. No desktop app, no configuration file to writ
 
 ## Install
 
-**Linux and macOS**
+**Linux**
 ```
 curl -fsSL https://raw.githubusercontent.com/NIHAR-SARKAR/Dalal/master/scripts/install.sh | sh
 ```
@@ -65,8 +65,6 @@ against its checksum.
 | Linux on x64 | the `curl` command |
 | Linux on ARM, such as a 64-bit Raspberry Pi | the `curl` command |
 | WSL, containers and servers over SSH | the `curl` command. No desktop is needed |
-| Mac with an Intel processor | the `curl` command |
-| Mac with an Apple processor | `uv tool install git+https://github.com/NIHAR-SARKAR/Dalal` |
 | Android phone | the `curl` command, inside Kali, Ubuntu or Debian in Termux |
 
 The [installation guide](docs/install.md) has the details, updating, removing, and running from source.
